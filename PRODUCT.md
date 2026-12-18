@@ -52,7 +52,8 @@ one painter:
 ## Rules for agents
 - Work only from an issue with an approved plan (the `approved` label).
 - One issue per PR; stay inside the plan. Put anything extra in the PR under "Not done".
-- `src/model/` is pure: no DOM, no canvas, no `Math.random` (use `createRng`).
+- `src/model/` is pure: no DOM, no canvas. Neither it nor `src/render/` may call
+  `Math.random`; use `createRng` with a seed derived from the mountain seed.
   The same seed and words must always give the same map.
 - Don't edit `test/visual/seeds.ts` or the Playwright config in a feature PR.
 - Don't add runtime dependencies without saying why in the plan.
