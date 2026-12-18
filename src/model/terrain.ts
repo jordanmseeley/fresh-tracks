@@ -1,3 +1,4 @@
+import { fbm, ridged, valueNoise } from './noise';
 import { createRng, type Rng } from './rng';
 
 /**
@@ -23,62 +24,44 @@ export interface TerrainResult {
   base: { x: number; z: number };
 }
 
-const COLS = 160;
-const ROWS = 100;
+const COLS = 220;
+const ROWS = 140;
 /** Elevation of the flattened base area. */
 const BASE_H = 0.06;
 const BASE_FLAT_RADIUS = 0.08;
 const BASE_BLEND_RADIUS = 0.22;
+/** Elevation the map fades to at its sides and front: low valley ground. */
+const VALLEY_H = 0.05;
 /** Peaks must be at least this far apart in x (the tests allow 0.2). */
 const MIN_PEAK_DX = 0.22;
 
-/** Integer hash to [0, 1) for lattice noise. */
-function lattice(ix: number, iy: number, salt: number): number {
-  let h = Math.imul(ix, 0x27d4eb2d) ^ Math.imul(iy, 0x165667b1) ^ salt;
-  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-const fade = (t: number) => t * t * (3 - 2 * t);
-
-/** Smooth value noise in [0, 1). */
-function valueNoise(x: number, y: number, salt: number): number {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = fade(x - ix);
-  const fy = fade(y - iy);
-  const a = lattice(ix, iy, salt);
-  const b = lattice(ix + 1, iy, salt);
-  const c = lattice(ix, iy + 1, salt);
-  const d = lattice(ix + 1, iy + 1, salt);
-  return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
-}
-
-/** Fractal Brownian motion: layered noise, roughly in [0, 1). */
-function fbm(x: number, y: number, salt: number): number {
-  let sum = 0;
-  let amp = 0.5;
-  let freq = 1;
-  for (let o = 0; o < 4; o++) {
-    sum += amp * valueNoise(x * freq, y * freq, salt + o * 101);
-    amp /= 2;
-    freq *= 2;
-  }
-  return sum / 0.9375;
+interface Horn {
+  x: number;
+  z: number;
+  amp: number;
+  radius: number;
+  ridges: number;
+  phase: number;
 }
 
 /** Pick 2–3 peak centres toward the back, spread apart in x. */
-function pickCentres(rng: Rng): { x: number; z: number; amp: number }[] {
+function pickHorns(rng: Rng): Horn[] {
   const count = rng() < 0.5 ? 2 : 3;
   const slot = 0.84 / count;
-  const centres = [];
+  const horns: Horn[] = [];
   for (let i = 0; i < count; i++) {
     // One centre per slot keeps them well apart; jitter stays inside the slot's middle.
     const x = 0.08 + slot * (i + 0.4 + rng() * 0.2);
-    centres.push({ x, z: 0.55 + rng() * 0.3, amp: 0.7 + rng() * 0.3 });
+    horns.push({
+      x,
+      z: 0.55 + rng() * 0.3,
+      amp: 0.5 + rng() * 0.2,
+      radius: 0.34 + rng() * 0.07,
+      ridges: 4 + Math.floor(rng() * 3),
+      phase: rng() * Math.PI * 2,
+    });
   }
-  return centres;
+  return horns;
 }
 
 function smoothstep(a: number, b: number, v: number): number {
@@ -86,41 +69,161 @@ function smoothstep(a: number, b: number, v: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * A pyramidal horn: a sharp summit with a few ridges radiating down it. The footprint
+ * reaches further along the ridges than between them, which leaves concave faces.
+ */
+function hornHeight(c: Horn, x: number, z: number, salt: number): number {
+  const wx = x + 0.035 * (valueNoise(x * 9, z * 9, salt + 11) - 0.5);
+  const wz = z + 0.035 * (valueNoise(x * 9, z * 9, salt + 12) - 0.5);
+  const dx = wx - c.x;
+  const dz = (wz - c.z) * 0.8;
+  const d = Math.hypot(dx, dz);
+  const theta = Math.atan2(dz, dx) + 0.5 * (valueNoise(wx * 5, wz * 5, salt + 13) - 0.5);
+  // Broad massifs: wide lobes (finger ridges) with a bowl scooped out under the summit
+  // on its front face, rather than a needle.
+  const ridge = (0.5 + 0.5 * Math.cos(c.ridges * (theta - c.phase))) ** 1.3;
+  const reach = c.radius * (0.45 + 0.55 * ridge);
+  const t = Math.max(0, 1 - d / reach);
+  const bowl = Math.exp(-(((wx - c.x) / 0.1) ** 2 + ((wz - (c.z - 0.13)) / 0.07) ** 2));
+  return c.amp * t ** 1.05 - 0.1 * c.amp * bowl;
+}
+
+/** Index of the lowest of the 8 neighbours, or -1 if the cell is a pit. */
+function steepestDown(h: Float32Array, i: number, j: number): number {
+  let best = -1;
+  let bestDrop = 0;
+  for (let dj = -1; dj <= 1; dj++) {
+    for (let di = -1; di <= 1; di++) {
+      if (!di && !dj) continue;
+      const ni = i + di;
+      const nj = j + dj;
+      if (ni < 0 || nj < 0 || ni >= COLS || nj >= ROWS) continue;
+      const drop = (h[j * COLS + i]! - h[nj * COLS + ni]!) / (di && dj ? 1.414 : 1);
+      if (drop > bestDrop) {
+        bestDrop = drop;
+        best = nj * COLS + ni;
+      }
+    }
+  }
+  return best;
+}
+
+/** Thermal erosion: ground steeper than the talus angle slumps onto its lower neighbour. */
+function thermal(h: Float32Array, iterations: number, talus: number): void {
+  for (let it = 0; it < iterations; it++) {
+    for (let j = 0; j < ROWS - 1; j++) {
+      for (let i = 0; i < COLS - 1; i++) {
+        const a = j * COLS + i;
+        for (const b of [a + 1, a + COLS]) {
+          const diff = h[a]! - h[b]!;
+          if (Math.abs(diff) > talus) {
+            const move = 0.25 * (Math.abs(diff) - talus) * Math.sign(diff);
+            h[a] = h[a]! - move;
+            h[b] = h[b]! + move;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Simple hydraulic erosion (stream power): water runs to the steepest neighbour, and
+ * cells carrying more water carve deeper. That cuts gullies and chutes into the faces.
+ */
+function hydraulic(h: Float32Array, iterations: number, strength: number): void {
+  const n = COLS * ROWS;
+  const down = new Int32Array(n);
+  const flow = new Float32Array(n);
+  const order = new Uint32Array(n);
+  const buckets = 1024;
+  const counts = new Uint32Array(buckets + 1);
+  for (let it = 0; it < iterations; it++) {
+    // Counting sort by quantised height, highest first, so water flows downhill in order.
+    counts.fill(0);
+    const key = (v: number) => buckets - 1 - Math.min(buckets - 1, Math.max(0, Math.floor(v * 0.9 * buckets)));
+    for (let k = 0; k < n; k++) counts[key(h[k]!) + 1]!++;
+    for (let b = 0; b < buckets; b++) counts[b + 1]! += counts[b]!;
+    for (let k = 0; k < n; k++) order[counts[key(h[k]!)]!++] = k;
+    flow.fill(1);
+    for (let k = 0; k < n; k++) {
+      const idx = order[k]!;
+      const d = steepestDown(h, idx % COLS, Math.floor(idx / COLS));
+      down[idx] = d;
+      if (d >= 0) flow[d] = flow[d]! + flow[idx]!;
+    }
+    for (let idx = 0; idx < n; idx++) {
+      const d = down[idx]!;
+      if (d < 0) continue;
+      const drop = h[idx]! - h[d]!;
+      h[idx] = h[idx]! - Math.min(drop * 0.5, strength * Math.sqrt(flow[idx]!) * drop);
+    }
+  }
+}
+
 export function generateTerrain(seed: string): TerrainResult {
   const rng = createRng(`${seed}:terrain`);
   const salt = Math.floor(rng() * 0x7fffffff);
-  const centres = pickCentres(rng);
+  const horns = pickHorns(rng);
   const base = { x: 0.4 + rng() * 0.2, z: 0.1 };
 
-  const raw = new Float32Array(COLS * ROWS);
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (let j = 0; j < ROWS; j++) {
-    const z = j / (ROWS - 1);
-    for (let i = 0; i < COLS; i++) {
-      const x = i / (COLS - 1);
-      // A broad back ridge between the peaks, then a bump per peak, then detail.
-      let h = 0.15 * z + 0.3 * Math.exp(-(((z - 0.72) / 0.25) ** 2));
-      for (const c of centres) {
-        h += c.amp * Math.exp(-(((x - c.x) / 0.09) ** 2 + ((z - c.z) / 0.12) ** 2));
-      }
-      h += 0.18 * (0.25 + z) * fbm(x * 6, z * 4, salt);
-      raw[j * COLS + i] = h;
-      if (h < lo) lo = h;
-      if (h > hi) hi = h;
-    }
-  }
-
-  // Normalise to [0, 1], then ease the area around the base down to a flat shelf.
   const heights = new Float32Array(COLS * ROWS);
   for (let j = 0; j < ROWS; j++) {
     const z = j / (ROWS - 1);
     for (let i = 0; i < COLS; i++) {
       const x = i / (COLS - 1);
-      const h = (raw[j * COLS + i]! - lo) / (hi - lo);
+      // Light domain warping, then ridged noise on a rising back range.
+      const wx = x + 0.1 * (fbm(x * 3, z * 3, salt + 7, 3) - 0.5);
+      const wz = z + 0.1 * (fbm(x * 3, z * 3, salt + 8, 3) - 0.5);
+      const range = 0.1 + 0.3 * smoothstep(0.1, 0.8, z);
+      let h = range * (0.3 + 0.7 * ridged(wx * 5, wz * 3.5, salt));
+      let horn = 0;
+      for (const c of horns) horn += hornHeight(c, x, z, salt);
+      // Finger ridges and drainages branching down the massif, strongest on the high ground.
+      h += horn * (1 + 0.9 * (ridged(wx * 14, wz * 10, salt + 40, 4) - 0.4));
+      heights[j * COLS + i] = h;
+    }
+  }
+
+  thermal(heights, 6, 0.013);
+  hydraulic(heights, 5, 0.012);
+
+  // A ragged skyline: small notches and jags, strongest near the summits. Added after
+  // erosion so the gullies don't smooth them away.
+  let hi = 0;
+  for (const h of heights) hi = Math.max(hi, h);
+  for (let j = 0; j < ROWS; j++) {
+    for (let i = 0; i < COLS; i++) {
+      const x = i / (COLS - 1);
+      const z = j / (ROWS - 1);
+      const k = j * COLS + i;
+      const high = smoothstep(0.45, 0.85, heights[k]! / hi);
+      heights[k] = heights[k]! + 0.04 * hi * high * (ridged(x * 38, z * 26, salt + 500, 2) - 0.45);
+    }
+  }
+
+  // Normalise to [0, 1]; then fade the sides and front down into valley ground so the
+  // map never ends in a box, and ease the area around the base down to a flat shelf.
+  let lo = Infinity;
+  hi = -Infinity;
+  for (const h of heights) {
+    lo = Math.min(lo, h);
+    hi = Math.max(hi, h);
+  }
+  for (let j = 0; j < ROWS; j++) {
+    const z = j / (ROWS - 1);
+    for (let i = 0; i < COLS; i++) {
+      const x = i / (COLS - 1);
+      const k = j * COLS + i;
+      const h = (heights[k]! - lo) / (hi - lo);
+      const edge =
+        smoothstep(0.0, 0.22, Math.min(x, 1 - x)) * smoothstep(0.0, 0.3, z);
+      const valley = VALLEY_H + 0.03 * fbm(x * 8, z * 8, salt + 900, 3);
+      const faded = valley + (h - valley) * edge;
       const d = Math.hypot(x - base.x, z - base.z);
       const keep = smoothstep(BASE_FLAT_RADIUS, BASE_BLEND_RADIUS, d);
-      heights[j * COLS + i] = Math.min(1, Math.max(0, BASE_H + (h - BASE_H) * keep));
+      heights[k] = Math.min(1, Math.max(0, BASE_H + (faded - BASE_H) * keep));
     }
   }
 
