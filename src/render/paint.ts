@@ -1,23 +1,23 @@
 import type { Mountain } from '../model/mountain';
 import { createRng } from '../model/rng';
-import { MAP_ASPECT, fit, project } from './projection';
+import { fit } from './projection';
 import { css, palette } from './palette';
 import { renderTerrainLayer } from './terrainLayer';
 
 /** Widest terrain layer we cache, in device pixels. */
-const MAX_LAYER_PX = 1800;
+const MAX_LAYER_PX = 1300;
+const MAX_LAYER_UNIT = 900;
 
 /** The expensive part (terrain and trees) is cached per mountain; resizes just re-composite. */
-const layers = new WeakMap<Mountain, HTMLCanvasElement>();
+const layers = new WeakMap<Mountain, { canvas: HTMLCanvasElement; aspect: number }>();
 
-function layerFor(m: Mountain, neededPx: number): HTMLCanvasElement {
-  const want = Math.min(MAX_LAYER_PX, Math.ceil(neededPx));
-  let layer = layers.get(m);
-  if (!layer || layer.width < want) {
-    layer = renderTerrainLayer(m, want);
-    layers.set(m, layer);
-  }
-  return layer;
+function layerFor(m: Mountain, aspect: number, neededUnit: number): HTMLCanvasElement {
+  const unit = Math.min(MAX_LAYER_UNIT, MAX_LAYER_PX / aspect, Math.ceil(neededUnit));
+  const have = layers.get(m);
+  if (have && have.aspect === aspect && have.canvas.height >= unit - 1) return have.canvas;
+  const canvas = renderTerrainLayer(m, unit * aspect, aspect);
+  layers.set(m, { canvas, aspect });
+  return canvas;
 }
 
 /** Paints a mountain onto a canvas: sky, a faint far range, then the cached terrain. */
@@ -30,21 +30,21 @@ export function paint(canvas: HTMLCanvasElement, mountain: Mountain): void {
   if (!ctx) return;
   ctx.scale(dpr, dpr);
 
-  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  // The horizon sits high, with a pale haze band under it.
+  const horizonY = Math.max(0.2 * h, (h - Math.min(w / 0.8, h)) / 2 + 0.38 * Math.min(w / 0.8, h));
+  const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
   sky.addColorStop(0, css(palette.skyTop));
   sky.addColorStop(1, css(palette.skyHorizon));
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, w, h);
 
-  // Portrait screens crop the sides, centred on the peaks.
-  const focus = mountain.peaks.reduce((sum, p) => sum + project(p.x, p.z, p.h).px, 0) / mountain.peaks.length;
-  const { scale, ox, oy } = fit(w, h, focus);
+  const { scale, ox, oy, aspect } = fit(w, h);
   paintFarRange(ctx, mountain, { w, h, scale, ox, oy });
   paintValley(ctx, w, h, oy, scale);
 
-  const layer = layerFor(mountain, MAP_ASPECT * scale * dpr);
+  const layer = layerFor(mountain, aspect, scale * dpr);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(layer, ox, oy, MAP_ASPECT * scale, scale);
+  ctx.drawImage(layer, ox, oy, aspect * scale, scale);
 }
 
 /**
@@ -52,7 +52,7 @@ export function paint(canvas: HTMLCanvasElement, mountain: Mountain): void {
  * forest green toward the viewer. The terrain's edges dissolve into this.
  */
 function paintValley(ctx: CanvasRenderingContext2D, w: number, h: number, oy: number, scale: number): void {
-  const top = oy + 0.45 * scale;
+  const top = oy + 0.4 * scale;
   const bottom = oy + 0.95 * scale;
   const [fr, fg, fb] = palette.fog;
   const [vr, vg, vb] = palette.valley;
@@ -66,37 +66,39 @@ function paintValley(ctx: CanvasRenderingContext2D, w: number, h: number, oy: nu
   ctx.fillRect(0, bottom - 1, w, Math.max(0, h - bottom) + 1);
 }
 
-/** A faint, pale silhouette behind the mountain, running right across the viewport. */
+/** Two pale ranges behind the mountain, fading into blue haze toward the horizon. */
 function paintFarRange(
   ctx: CanvasRenderingContext2D,
   m: Mountain,
   v: { w: number; h: number; scale: number; ox: number; oy: number },
 ): void {
   const rng = createRng(`${m.seed}:far`);
-  const p1 = rng() * Math.PI * 2;
-  const p2 = rng() * Math.PI * 2;
   const x0 = -v.ox / v.scale - 0.05;
   const x1 = (v.w - v.ox) / v.scale + 0.05;
-  const bottom = 0.62;
+  const bottom = 0.5;
 
   ctx.save();
   ctx.translate(v.ox, v.oy);
   ctx.scale(v.scale, v.scale);
-  // Dissolves into haze below the ridgeline rather than ending in a hard edge.
-  const [r, g, b] = palette.farRange;
-  const haze = ctx.createLinearGradient(0, 0.2, 0, bottom);
-  haze.addColorStop(0, `rgba(${r},${g},${b},1)`);
-  haze.addColorStop(1, `rgba(${r},${g},${b},0)`);
-  ctx.fillStyle = haze;
-  ctx.beginPath();
-  ctx.moveTo(x0, bottom);
-  for (let x = x0; x <= x1; x += 0.02) {
-    // 1 - |sin| gives pointed crests, like distant ridgelines.
-    const y = 0.31 - 0.1 * (1 - Math.abs(Math.sin(x * 4.5 + p1))) - 0.04 * (1 - Math.abs(Math.sin(x * 12 + p2)));
-    ctx.lineTo(x, y);
+  // [crest height, amplitude, alpha]: the further range is higher and paler.
+  for (const [crest, amp, alpha] of [[0.17, 0.07, 0.55], [0.25, 0.06, 0.8]] as const) {
+    const p1 = rng() * Math.PI * 2;
+    const p2 = rng() * Math.PI * 2;
+    const [r, g, b] = palette.farRange;
+    const haze = ctx.createLinearGradient(0, crest - amp, 0, bottom);
+    haze.addColorStop(0, `rgba(${r},${g},${b},${alpha})`);
+    haze.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = haze;
+    ctx.beginPath();
+    ctx.moveTo(x0, bottom);
+    for (let x = x0; x <= x1; x += 0.015) {
+      // 1 - |sin| gives pointed crests, like distant ridgelines.
+      const y = crest - amp * (1 - Math.abs(Math.sin(x * 4.2 + p1))) - 0.35 * amp * (1 - Math.abs(Math.sin(x * 11 + p2)));
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(x1, bottom);
+    ctx.closePath();
+    ctx.fill();
   }
-  ctx.lineTo(x1, bottom);
-  ctx.closePath();
-  ctx.fill();
   ctx.restore();
 }

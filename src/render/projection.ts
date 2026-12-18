@@ -9,10 +9,15 @@ export const MAP_ASPECT = 1.5;
 
 /** How much the far edge narrows relative to the front (a gentle perspective). */
 const TAPER = 0.18;
-/** Vertical room for ground depth and for full elevation, in map units. */
-const DEPTH = 0.36;
-const RISE = 0.57;
-const FRONT_Y = 0.94;
+/**
+ * A high aerial camera, roughly 35° down: ground depth takes most of the vertical room
+ * and elevation only a little, so faces and bowls come toward the viewer.
+ */
+const DEPTH = 0.56;
+const RISE = 0.28;
+const FRONT_Y = 0.97;
+/** Portrait screens use a narrower map so the whole massif stays in view. */
+export const PORTRAIT_ASPECT = 0.8;
 
 export interface Point {
   px: number;
@@ -20,9 +25,9 @@ export interface Point {
 }
 
 /** Ground recedes upward as z grows, and elevation lifts the point. */
-export function project(x: number, z: number, h: number): Point {
+export function project(x: number, z: number, h: number, aspect = MAP_ASPECT): Point {
   return {
-    px: (MAP_ASPECT / 2) * (1 + (2 * x - 1) * (1 - TAPER * z)),
+    px: (aspect / 2) * (1 + (2 * x - 1) * (1 - TAPER * z)),
     py: FRONT_Y - DEPTH * z - RISE * h,
   };
 }
@@ -38,25 +43,23 @@ export interface Fit {
   /** Where the map's top-left corner lands on the canvas. */
   ox: number;
   oy: number;
+  /** Width of the map in map units for this screen. */
+  aspect: number;
+}
+
+/** Landscape screens get the wide map; upright phones get a narrower one. */
+export function aspectFor(viewW: number, viewH: number): number {
+  return viewH > viewW ? Math.min(MAP_ASPECT, Math.max(PORTRAIT_ASPECT, (1.35 * viewW) / viewH)) : MAP_ASPECT;
 }
 
 /**
- * Landscape screens: contain, not crop; the whole map fits, centred, and the sky and
- * valley fill the rest. Portrait screens: the map's height fills the screen and the
- * sides are cropped, centred on `focusX` (a map x, e.g. the middle of the peaks).
+ * Contain, never crop: the whole massif is always in view, centred, and the sky and
+ * valley fill the rest. Upright phones use a narrower map so it still fills the screen.
  */
-export function fit(viewW: number, viewH: number, focusX = MAP_ASPECT / 2): Fit {
-  if (viewH > viewW) {
-    const scale = viewH;
-    const mapW = MAP_ASPECT * scale;
-    // Never slide the map so far that its edge shows inside the screen.
-    const ox = Math.min(0, Math.max(viewW - mapW, viewW / 2 - focusX * scale));
-    return { scale, ox, oy: 0 };
-  }
-  const scale = Math.min(viewW / MAP_ASPECT, viewH);
-  return {
-    scale,
-    ox: (viewW - MAP_ASPECT * scale) / 2,
-    oy: (viewH - scale) / 2,
-  };
+export function fit(viewW: number, viewH: number): Fit {
+  const aspect = aspectFor(viewW, viewH);
+  const scale = Math.min(viewW / aspect, viewH);
+  // Upright phones sit the map low, so sky fills the spare room rather than flat ground.
+  const oy = ((viewH - scale) / 2) * (viewH > viewW ? 1.5 : 1);
+  return { scale, aspect, ox: (viewW - aspect * scale) / 2, oy };
 }

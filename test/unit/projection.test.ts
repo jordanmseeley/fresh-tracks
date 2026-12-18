@@ -37,34 +37,23 @@ describe('project', () => {
 });
 
 describe('fit', () => {
-  it('on landscape screens contains the map and centres it', () => {
-    for (const [w, h] of [[1200, 600], [900, 600], [1280, 800]] as const) {
+  it('contains the map and centres it on every screen', () => {
+    for (const [w, h] of [[1200, 600], [900, 600], [1280, 800], [390, 844], [390, 664], [600, 900]] as const) {
       const f = fit(w, h);
-      expect(f.scale * MAP_ASPECT).toBeLessThanOrEqual(w + 1e-9);
+      expect(f.scale * f.aspect).toBeLessThanOrEqual(w + 1e-9);
       expect(f.scale).toBeLessThanOrEqual(h + 1e-9);
-      expect(f.ox).toBeCloseTo(w - f.ox - f.scale * MAP_ASPECT);
-      expect(f.oy).toBeCloseTo(h - f.oy - f.scale);
+      expect(f.ox).toBeCloseTo(w - f.ox - f.scale * f.aspect);
+      if (w >= h) expect(f.oy).toBeCloseTo(h - f.oy - f.scale);
+      expect(f.oy + f.scale).toBeLessThanOrEqual(h + 1e-9);
     }
   });
 
-  it('on portrait screens fills the height, crops the sides and centres on the focus', () => {
-    for (const [w, h] of [[390, 844], [390, 664], [600, 900]] as const) {
-      const f = fit(w, h, 0.9);
-      expect(f.scale).toBe(h);
-      expect(f.oy).toBe(0);
-      // The map still covers the whole screen; no edge shows.
-      expect(f.ox).toBeLessThanOrEqual(0);
-      expect(f.ox + MAP_ASPECT * f.scale).toBeGreaterThanOrEqual(w);
-      // The focus sits at the middle of the screen.
-      expect(f.ox + 0.9 * f.scale).toBeCloseTo(w / 2);
-    }
-  });
-
-  it('never slides the map past its own edges', () => {
-    const w = 390;
-    const h = 664;
-    expect(fit(w, h, 0).ox).toBe(0);
-    expect(fit(w, h, MAP_ASPECT).ox).toBeCloseTo(w - MAP_ASPECT * h);
+  it('keeps the wide map on landscape and a narrower one on upright phones', () => {
+    expect(fit(1280, 800).aspect).toBe(MAP_ASPECT);
+    const phone = fit(390, 664);
+    expect(phone.aspect).toBeLessThan(MAP_ASPECT);
+    // The map fills most of the phone screen's height instead of a thin strip.
+    expect(phone.scale / 664).toBeGreaterThan(0.7);
   });
 });
 

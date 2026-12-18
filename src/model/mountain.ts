@@ -58,6 +58,8 @@ export function heightAt(m: Mountain, x: number, z: number): number {
  */
 export function treeLineAt(m: Mountain, x: number, z: number): number {
   const coarse = fbm(x * 7, z * 5, m.raggedSalt, 3) - 0.5;
+  // Stretched along z, so the forest climbs the ridges in long fingers.
+  const fingers = fbm(x * 26, z * 4, m.raggedSalt + 3, 2) - 0.5;
   const fine = valueNoise(x * 16, z * 11, m.raggedSalt + 5) - 0.5;
-  return m.treeLine + 0.14 * coarse + 0.015 * fine;
+  return m.treeLine + 0.07 * coarse + 0.12 * fingers + 0.015 * fine;
 }

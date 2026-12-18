@@ -1,7 +1,8 @@
-import { treeLineAt, type Mountain } from '../model/mountain';
-import { MAP_ASPECT, project } from './projection';
-import { css, fade, mix, palette, smoothstep, type RGB } from './palette';
-import { SLOPE_K, plantTrees, type Tree } from './trees';
+import { type Mountain } from '../model/mountain';
+import { valueNoise } from '../model/noise';
+import { project } from './projection';
+import { fogAmount, palette, smoothstep, type RGB } from './palette';
+import { SLOPE_K, forestDensity, plantTrees, type Tree } from './trees';
 
 /** Light from the upper left, and a little toward the viewer. */
 const LIGHT = norm([-0.7, 0.55, -0.3]);
@@ -12,236 +13,233 @@ function norm(v: [number, number, number]): [number, number, number] {
   return [v[0] / l, v[1] / l, v[2] / l];
 }
 
-/** Per-cell lighting: how lit (0..1) and how steep (scaled slope). */
-interface Shading {
-  lit: Float32Array;
-  soft: Float32Array;
-  /** The ragged tree line at each cell centre. */
-  treeLine: Float32Array;
-  slope: Float32Array;
+/** Attributes per grid vertex, interpolated across each triangle and shaded per pixel. */
+const ATTRS = 5;
+const A_LIGHT = 0; // how much the surface faces the light (raw dot product)
+const A_ROCK = 1; // 0..1: small dark streaks in chutes and on steep faces
+const A_GREEN = 2; // 0..1: valley green showing through
+const A_FOG = 3; // 0..1: haze over distant ground
+const A_ALPHA = 4; // 0..1: edges dissolve into the valley backdrop
+
+/** Opacity at ground (x, z): the sides, front and far edge all melt away. */
+function edgeAlpha(x: number, z: number): number {
+  return smoothstep(0, 0.1, Math.min(x, 1 - x)) * smoothstep(0, 0.07, z) * (1 - smoothstep(0.9, 1, z));
 }
 
-/**
- * Normals from central differences over the whole grid (not per quad), so the light
- * varies smoothly across a face instead of stepping from cell to cell.
- */
-function shade(m: Mountain): Shading {
+/** Per-vertex attributes for the whole grid. Normals use central differences over the grid. */
+function vertexAttributes(m: Mountain): Float32Array {
   const { cols, rows, heights } = m.terrain;
-  const at = (c: number, r: number) =>
-    heights[Math.min(rows - 1, Math.max(0, r)) * cols + Math.min(cols - 1, Math.max(0, c))]!;
-  const n = (cols - 1) * (rows - 1);
-  const lit = new Float32Array(n);
-  const slope = new Float32Array(n);
-  for (let j = 0; j < rows - 1; j++) {
-    for (let i = 0; i < cols - 1; i++) {
-      // Slope at the cell centre, per unit of ground.
-      const hx = ((at(i + 2, j) + at(i + 2, j + 1) - at(i - 1, j) - at(i - 1, j + 1)) / 6) * (cols - 1);
-      const hz = ((at(i, j + 2) + at(i + 1, j + 2) - at(i, j - 1) - at(i + 1, j - 1)) / 6) * (rows - 1);
+  const out = new Float32Array(cols * rows * ATTRS);
+  for (let j = 0; j < rows; j++) {
+    const jm = Math.max(0, j - 1);
+    const jp = Math.min(rows - 1, j + 1);
+    const z = j / (rows - 1);
+    for (let i = 0; i < cols; i++) {
+      const im = Math.max(0, i - 1);
+      const ip = Math.min(cols - 1, i + 1);
+      const x = i / (cols - 1);
+      const h = heights[j * cols + i]!;
+      const hx = ((heights[j * cols + ip]! - heights[j * cols + im]!) / (ip - im)) * (cols - 1);
+      const hz = ((heights[jp * cols + i]! - heights[jm * cols + i]!) / (jp - jm)) * (rows - 1);
       const [nx, ny, nz] = norm([-hx * SLOPE_K, 1, -hz * SLOPE_K]);
-      const dot = nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2];
-      // A strong contrast curve: clearly lit faces, clearly shadowed faces.
-      lit[j * (cols - 1) + i] = smoothstep(0.1, 0.9, 0.5 + (dot - FLAT_LIT) * 1.8);
-      slope[j * (cols - 1) + i] = Math.hypot(hx, hz) * SLOPE_K;
+      const slope = Math.hypot(hx, hz) * SLOPE_K;
+      const o = (j * cols + i) * ATTRS;
+      out[o + A_LIGHT] = nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2];
+      // Rock is only a streak: steep ground, broken up by noise stretched down the fall line.
+      const streak = smoothstep(0.5, 0.75, valueNoise(x * 130, z * 26, m.raggedSalt + 21));
+      out[o + A_ROCK] = smoothstep(2.0, 3.2, slope) * (0.15 + 0.85 * streak) * smoothstep(0.1, 0.2, h);
+      const dens = forestDensity(m, x, z, h, slope);
+      out[o + A_GREEN] = Math.min(1, 1 - smoothstep(0.07, 0.13, h) + 0.3 * dens);
+      out[o + A_FOG] = fogAmount(z);
+      out[o + A_ALPHA] = edgeAlpha(x, z);
     }
   }
-  // One blur pass so light varies smoothly across a face; the crest test uses the sharp one.
-  const soft = new Float32Array(n);
-  const w = cols - 1;
-  for (let j = 0; j < rows - 1; j++) {
-    for (let i = 0; i < w; i++) {
-      let sum = 0;
-      let cnt = 0;
-      for (let dj = -1; dj <= 1; dj++) {
-        for (let di = -1; di <= 1; di++) {
-          const ii = i + di;
-          const jj = j + dj;
-          if (ii < 0 || jj < 0 || ii >= w || jj >= rows - 1) continue;
-          sum += lit[jj * w + ii]!;
-          cnt++;
-        }
-      }
-      soft[j * w + i] = sum / cnt;
-    }
-  }
-  const treeLine = new Float32Array(n);
-  for (let j = 0; j < rows - 1; j++) {
-    for (let i = 0; i < w; i++) treeLine[j * w + i] = treeLineAt(m, (i + 0.5) / (cols - 1), (j + 0.5) / (rows - 1));
-  }
-  return { lit, soft, treeLine, slope };
+  return out;
 }
+
+const c3 = (c: RGB) => [c[0], c[1], c[2]] as const;
+const SNOW_L = c3(palette.snow.lit);
+const SNOW_S = c3(palette.snow.shadow);
+const ROCK_L = c3(palette.rock.lit);
+const ROCK_S = c3(palette.rock.shadow);
+const GREEN_L = c3(palette.meadow.lit);
+const GREEN_S = c3(palette.meadow.shadow);
+const FOG = c3(palette.fog);
 
 /** Renders terrain and trees (transparent elsewhere) at `widthPx` across the map. */
-export function renderTerrainLayer(m: Mountain, widthPx: number): HTMLCanvasElement {
+export function renderTerrainLayer(m: Mountain, widthPx: number, aspect: number): HTMLCanvasElement {
+  const W = Math.round(widthPx);
+  const unit = W / aspect;
+  const H = Math.round(unit);
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(widthPx);
-  canvas.height = Math.round(widthPx / MAP_ASPECT);
+  canvas.width = W;
+  canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
-  const unit = canvas.width / MAP_ASPECT;
-  ctx.scale(unit, unit);
+  const image = ctx.createImageData(W, H);
+  const buf = new Uint32Array(image.data.buffer);
 
-  const { cols, rows } = m.terrain;
-  const shading = shade(m);
+  const { cols, rows, heights } = m.terrain;
+  const attr = vertexAttributes(m);
+  // Project every grid vertex once, into layer pixels.
+  const sx = new Float32Array(cols * rows);
+  const sy = new Float32Array(cols * rows);
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const p = project(i / (cols - 1), j / (rows - 1), heights[j * cols + i]!, aspect);
+      sx[j * cols + i] = p.px * unit;
+      sy[j * cols + i] = p.py * unit;
+    }
+  }
+
+  const tri = (a: number, b: number, c: number) => rasterTriangle(buf, W, H, sx, sy, attr, a, b, c);
   const trees = plantTrees(m);
   // Back to front: each row of ground, then the trees standing on it.
   for (let j = rows - 2; j >= 0; j--) {
-    for (let i = 0; i < cols - 1; i++) paintCell(ctx, m, shading, i, j, 1 / unit);
-    for (const t of trees[j]!) paintTree(ctx, t);
+    for (let i = 0; i < cols - 1; i++) {
+      const a = j * cols + i;
+      tri(a, a + 1, a + cols);
+      tri(a + 1, a + cols + 1, a + cols);
+    }
+    for (const t of trees[j]!) drawTree(buf, W, H, t, unit, aspect);
   }
-  dissolveEdges(ctx, canvas.width, canvas.height);
+  ctx.putImageData(image, 0, 0);
   return canvas;
 }
 
-/**
- * Fade the left, right and front edges to transparent, so the terrain melts into the
- * valley the painter lays behind it instead of ending in a box.
- */
-function dissolveEdges(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalCompositeOperation = 'destination-out';
-  const side = w * 0.09;
-  for (const [x0, x1, from, to] of [
-    [0, side, 0, side],
-    [w, w - side, w, w - side],
-  ] as const) {
-    const g = ctx.createLinearGradient(from, 0, to, 0);
-    g.addColorStop(0, 'rgba(0,0,0,1)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(Math.min(x0, x1), 0, side, h);
+/** Shades one pixel from interpolated attributes and returns it packed as ABGR. */
+function shadePixel(light: number, rock: number, green: number, fog: number, alpha: number): number {
+  // A steep contrast curve: crisp lit faces and crisp blue shadow, with a thin soft edge.
+  let t = 0.5 + (light - FLAT_LIT) * 2.8;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const lit = t * t * (3 - 2 * t);
+  let r = SNOW_S[0] + (SNOW_L[0] - SNOW_S[0]) * lit;
+  let g = SNOW_S[1] + (SNOW_L[1] - SNOW_S[1]) * lit;
+  let b = SNOW_S[2] + (SNOW_L[2] - SNOW_S[2]) * lit;
+  // Thresholded per pixel, so streaks have crisp edges instead of a blurred smudge.
+  rock = rock < 0.4 ? 0 : Math.min(1, (rock - 0.4) * 6) * 0.75;
+  if (rock > 0) {
+    r += (ROCK_S[0] + (ROCK_L[0] - ROCK_S[0]) * lit - r) * rock;
+    g += (ROCK_S[1] + (ROCK_L[1] - ROCK_S[1]) * lit - g) * rock;
+    b += (ROCK_S[2] + (ROCK_L[2] - ROCK_S[2]) * lit - b) * rock;
   }
-  const front = ctx.createLinearGradient(0, h * 0.84, 0, h * 0.95);
-  front.addColorStop(0, 'rgba(0,0,0,0)');
-  front.addColorStop(1, 'rgba(0,0,0,1)');
-  ctx.fillStyle = front;
-  ctx.fillRect(0, h * 0.84, w, h * 0.16);
-  ctx.restore();
-}
-
-/** Bilinear sample of a per-cell field at cell coordinates (cx, cz), between cell centres. */
-function sampleField(f: Float32Array, w: number, rows: number, cx: number, cz: number): number {
-  const fx = Math.min(w - 1, Math.max(0, cx - 0.5));
-  const fz = Math.min(rows - 1, Math.max(0, cz - 0.5));
-  const i = Math.min(w - 2, Math.floor(fx));
-  const j = Math.min(rows - 2, Math.floor(fz));
-  const tx = fx - i;
-  const tz = fz - j;
-  const a = f[j * w + i]! * (1 - tx) + f[j * w + i + 1]! * tx;
-  const b = f[(j + 1) * w + i]! * (1 - tx) + f[(j + 1) * w + i + 1]! * tx;
-  return a * (1 - tz) + b * tz;
+  if (green > 0) {
+    r += (GREEN_S[0] + (GREEN_L[0] - GREEN_S[0]) * lit - r) * green;
+    g += (GREEN_S[1] + (GREEN_L[1] - GREEN_S[1]) * lit - g) * green;
+    b += (GREEN_S[2] + (GREEN_L[2] - GREEN_S[2]) * lit - b) * green;
+  }
+  r += (FOG[0] - r) * fog;
+  g += (FOG[1] - g) * fog;
+  b += (FOG[2] - b) * fog;
+  const a = alpha <= 0 ? 0 : alpha >= 1 ? 255 : (alpha * 255) | 0;
+  return ((a << 24) | ((b | 0) << 16) | ((g | 0) << 8) | (r | 0)) >>> 0;
 }
 
 /**
- * Paints one grid cell. Steep cells project tall, so they are split into finer
- * sub-quads whose colour comes from continuous light and slope fields; that keeps
- * faces and the tree line smooth instead of stepping cell by cell.
+ * Gouraud-style triangle fill: attributes are interpolated per pixel and shaded there,
+ * so light and colour vary smoothly across a face, with no per-quad steps or streaks.
+ * Triangles are grown by a hair so neighbours overlap and no seam shows.
  */
-function paintCell(ctx: CanvasRenderingContext2D, m: Mountain, s: Shading, i: number, j: number, px: number): void {
-  const { cols, rows, heights } = m.terrain;
-  const h00 = heights[j * cols + i]!;
-  const h10 = heights[j * cols + i + 1]!;
-  const h01 = heights[(j + 1) * cols + i]!;
-  const h11 = heights[(j + 1) * cols + i + 1]!;
-  const x0 = i / (cols - 1);
-  const z0 = j / (rows - 1);
-  const dx = 1 / (cols - 1);
-  const dz = 1 / (rows - 1);
-  const w = cols - 1;
-  const cr = rows - 1;
-  const ex = 0.6 * px;
-  const ey = 0.6 * px;
-
-  const tall = Math.max(Math.abs(h01 - h00), Math.abs(h11 - h10), Math.abs(h10 - h00), Math.abs(h11 - h01));
-  const sub = tall > 0.06 ? 3 : tall > 0.025 ? 2 : 1;
-  const hAt = (u: number, v: number) => (1 - v) * ((1 - u) * h00 + u * h10) + v * ((1 - u) * h01 + u * h11);
-
-  for (let b = sub - 1; b >= 0; b--) {
-    for (let a = 0; a < sub; a++) {
-      const ua = a / sub;
-      const ub = (a + 1) / sub;
-      const va = b / sub;
-      const vb = (b + 1) / sub;
-      const p00 = project(x0 + dx * ua, z0 + dz * va, hAt(ua, va));
-      const p10 = project(x0 + dx * ub, z0 + dz * va, hAt(ub, va));
-      const p11 = project(x0 + dx * ub, z0 + dz * vb, hAt(ub, vb));
-      const p01 = project(x0 + dx * ua, z0 + dz * vb, hAt(ua, vb));
-
-      const um = (ua + ub) / 2;
-      const vm = (va + vb) / 2;
-      const zm = z0 + dz * vm;
-      const h = hAt(um, vm);
-      const lit = sampleField(s.lit, w, cr, i + um, j + vm);
-      const soft = sampleField(s.soft, w, cr, i + um, j + vm);
-      const slope = sampleField(s.slope, w, cr, i + um, j + vm);
-      // A ridge crest: a lit spot whose neighbour away from the light has fallen into shadow.
-      const away = sampleField(s.lit, w, cr, i + um + 1, j + vm);
-      const crest = smoothstep(0.25, 0.6, lit - away) * smoothstep(0.55, 0.85, lit);
-
-      const treeLine = sampleField(s.treeLine, w, cr, i + um, j + vm);
-      let colour = surface(m, h, treeLine, slope, soft);
-      // Crests only read above the trees; on forested ground the light just rolls over.
-      colour = mix(colour, palette.crest, 0.85 * crest * smoothstep(treeLine - 0.02, treeLine + 0.03, h));
-      colour = fade(colour, zm);
-
-      const fill = css(colour);
-      ctx.fillStyle = fill;
-      ctx.beginPath();
-      // Grown by a hair on the sides and far edge: nearer quads are drawn later and cover
-      // the overlap, and no anti-aliasing seam shows between neighbours.
-      ctx.moveTo(p00.px - ex, p00.py);
-      ctx.lineTo(p10.px + ex, p10.py);
-      ctx.lineTo(p11.px + ex, p11.py - ey);
-      ctx.lineTo(p01.px - ex, p01.py - ey);
-      ctx.closePath();
-      ctx.fill();
+function rasterTriangle(
+  buf: Uint32Array,
+  W: number,
+  H: number,
+  sx: Float32Array,
+  sy: Float32Array,
+  attr: Float32Array,
+  v0: number,
+  v1: number,
+  v2: number,
+): void {
+  const x0 = sx[v0]!, y0 = sy[v0]!, x1 = sx[v1]!, y1 = sy[v1]!, x2 = sx[v2]!, y2 = sy[v2]!;
+  const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+  if (Math.abs(det) < 1e-6) return;
+  const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2) - 0.5));
+  const maxX = Math.min(W - 1, Math.ceil(Math.max(x0, x1, x2)));
+  const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2) - 0.5));
+  const maxY = Math.min(H - 1, Math.ceil(Math.max(y0, y1, y2)));
+  const inv = 1 / det;
+  // Barycentric weights are linear in (x, y): w = c + dx * x + dy * y.
+  const w0dx = (y1 - y2) * inv, w0dy = (x2 - x1) * inv, w0c = (x1 * y2 - x2 * y1) * inv;
+  const w1dx = (y2 - y0) * inv, w1dy = (x0 - x2) * inv, w1c = (x2 * y0 - x0 * y2) * inv;
+  const o0 = v0 * ATTRS, o1 = v1 * ATTRS, o2 = v2 * ATTRS;
+  const eps = 0.06;
+  for (let y = minY; y <= maxY; y++) {
+    const py = y + 0.5;
+    for (let x = minX; x <= maxX; x++) {
+      const px = x + 0.5;
+      const w0 = w0c + w0dx * px + w0dy * py;
+      const w1 = w1c + w1dx * px + w1dy * py;
+      const w2 = 1 - w0 - w1;
+      if (w0 < -eps || w1 < -eps || w2 < -eps) continue;
+      const light = w0 * attr[o0]! + w1 * attr[o1]! + w2 * attr[o2]!;
+      const rock = w0 * attr[o0 + 1]! + w1 * attr[o1 + 1]! + w2 * attr[o2 + 1]!;
+      const green = w0 * attr[o0 + 2]! + w1 * attr[o1 + 2]! + w2 * attr[o2 + 2]!;
+      const fog = w0 * attr[o0 + 3]! + w1 * attr[o1 + 3]! + w2 * attr[o2 + 3]!;
+      const alpha = w0 * attr[o0 + 4]! + w1 * attr[o1 + 4]! + w2 * attr[o2 + 4]!;
+      buf[y * W + x] = shadePixel(light, rock, green, fog, alpha);
     }
   }
 }
 
+const pack = (r: number, g: number, b: number) => ((255 << 24) | ((b | 0) << 16) | ((g | 0) << 8) | (r | 0)) >>> 0;
+const lerp3 = (a: RGB, b: RGB, t: number, fog: number) => {
+  const r = a[0] + (b[0] - a[0]) * t;
+  const g = a[1] + (b[1] - a[1]) * t;
+  const bl = a[2] + (b[2] - a[2]) * t;
+  return pack(r + (FOG[0] - r) * fog, g + (FOG[1] - g) * fog, bl + (FOG[2] - bl) * fog);
+};
+
 /**
- * Ground colour. Meadow low down, forest under the (ragged) tree line. Above it, rock
- * where the face is too steep to hold snow, and snow on everything gentler.
+ * One tiny conifer: a narrow vertical dab, bright on the lit left and dark on the right,
+ * with a small blue cast shadow on the ground beside it. Written straight into the buffer.
  */
-function surface(m: Mountain, h: number, treeLine: number, slope: number, lit: number): RGB {
-  const pick = (c: { lit: RGB; shadow: RGB }) => mix(c.shadow, c.lit, lit);
-  const forest = 1 - smoothstep(treeLine - 0.03, treeLine + 0.015, h);
-  let c = mix(pick(palette.rock), pick(palette.forest), forest);
-  c = mix(c, pick(palette.meadow), 1 - smoothstep(0.07, 0.15, h));
-  // Snow starts just above the tree line and is stripped from steep faces.
-  const snowLine = treeLine + (m.snowLine - m.treeLine);
-  const gentle = 1 - smoothstep(1.2, 2.0, slope);
-  return mix(c, pick(palette.snow), smoothstep(treeLine, snowLine, h) * gentle);
-}
+function drawTree(buf: Uint32Array, W: number, H: number, t: Tree, unit: number, aspect: number): void {
+  if (edgeAlpha(t.x, t.z) < 0.3) return;
+  const { px, py } = project(t.x, t.z, t.h, aspect);
+  const cx = Math.floor(px * unit);
+  const base = Math.round(py * unit);
+  const th = Math.max(4, Math.round(t.size * unit));
+  const tw = Math.max(3, Math.round(th * 0.5));
+  if (cx < 0 || cx >= W || base < 0 || base - th < 0 || base >= H) return;
+  const fog = fogAmount(t.z) * 0.9;
+  const { light, mid, dark, cast } = palette.tree;
+  const litTop = lerp3(mid, light, 0.5 + 0.5 * t.tone, fog);
+  const litLow = lerp3(mid, light, 0.15 + 0.4 * t.tone, fog);
+  const shadeTop = lerp3(dark, mid, 0.35 * t.tone, fog);
+  const shadeLow = lerp3(dark, mid, 0.05, fog);
 
-/** A stamped conifer: three stacked tiers, lit on the left, in shadow on the right. */
-function paintTree(ctx: CanvasRenderingContext2D, t: Tree): void {
-  const { px, py } = project(t.x, t.z, t.h);
-  const { light, mid, dark, trunk } = palette.tree;
-  const base = mix(mid, light, t.tone * 0.6);
-  const lit = fade(mix(base, light, 0.5), t.z);
-  const shadow = fade(mix(dark, base, 0.3), t.z);
-  const trunkColour = fade(trunk, t.z);
-  const s = t.size;
-  const width = s * 0.5;
-
-  ctx.fillStyle = css(trunkColour);
-  ctx.fillRect(px - s * 0.04, py - s * 0.14, s * 0.08, s * 0.14);
-  for (let tier = 0; tier < 3; tier++) {
-    const bottom = py - s * (0.1 + tier * 0.27);
-    const apex = bottom - s * 0.42;
-    const half = (width / 2) * (1 - 0.22 * tier);
-    ctx.fillStyle = css(lit);
-    ctx.beginPath();
-    ctx.moveTo(px - half, bottom);
-    ctx.lineTo(px, apex);
-    ctx.lineTo(px, bottom);
-    ctx.fill();
-    ctx.fillStyle = css(shadow);
-    ctx.beginPath();
-    ctx.moveTo(px, bottom);
-    ctx.lineTo(px, apex);
-    ctx.lineTo(px + half, bottom);
-    ctx.fill();
+  // Cast shadow first, so the tree covers its own root: ground tinted blue to the lower right.
+  const reach = Math.round(th * 0.8);
+  for (let dy = -1; dy <= 1; dy++) {
+    const y = base + dy;
+    if (y < 0 || y >= H) continue;
+    for (let dx = 0; dx <= reach; dx++) {
+      const x = cx + dx;
+      if (x >= W) break;
+      const old = buf[y * W + x]!;
+      if (old >>> 24 === 0) continue;
+      const k = 0.45 * (1 - dx / (reach + 1)) * (dy === 0 ? 1 : 0.6);
+      const or = old & 255, og = (old >>> 8) & 255, ob = (old >>> 16) & 255;
+      buf[y * W + x] =
+        (old & 0xff000000) |
+        (((ob + (cast[2] - ob) * k) | 0) << 16) |
+        (((og + (cast[1] - og) * k) | 0) << 8) |
+        ((or + (cast[0] - or) * k) | 0);
+    }
+  }
+  for (let row = 0; row < th; row++) {
+    const y = base - th + 1 + row;
+    const f = row / (th - 1);
+    // A narrow spire widening downward, like a stamped fir.
+    const half = 0.6 + f * (tw / 2 - 0.1);
+    const lo = Math.round(cx - half);
+    const hi = Math.round(cx + half);
+    const left = f < 0.5 ? litTop : litLow;
+    const right = f < 0.5 ? shadeTop : shadeLow;
+    for (let x = lo; x < hi; x++) {
+      if (x < 0 || x >= W) continue;
+      buf[y * W + x] = x < cx ? left : right;
+    }
   }
 }

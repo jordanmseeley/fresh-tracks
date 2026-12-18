@@ -56,8 +56,8 @@ function pickHorns(rng: Rng): Horn[] {
       x,
       z: 0.55 + rng() * 0.3,
       amp: 0.5 + rng() * 0.2,
-      radius: 0.27 + rng() * 0.07,
-      ridges: rng() < 0.5 ? 3 : 4,
+      radius: 0.34 + rng() * 0.07,
+      ridges: 4 + Math.floor(rng() * 3),
       phase: rng() * Math.PI * 2,
     });
   }
@@ -80,10 +80,13 @@ function hornHeight(c: Horn, x: number, z: number, salt: number): number {
   const dz = (wz - c.z) * 0.8;
   const d = Math.hypot(dx, dz);
   const theta = Math.atan2(dz, dx) + 0.5 * (valueNoise(wx * 5, wz * 5, salt + 13) - 0.5);
-  const ridge = (0.5 + 0.5 * Math.cos(c.ridges * (theta - c.phase))) ** 1.6;
-  const reach = c.radius * (0.4 + 0.6 * ridge);
+  // Broad massifs: wide lobes (finger ridges) with a bowl scooped out under the summit
+  // on its front face, rather than a needle.
+  const ridge = (0.5 + 0.5 * Math.cos(c.ridges * (theta - c.phase))) ** 1.3;
+  const reach = c.radius * (0.45 + 0.55 * ridge);
   const t = Math.max(0, 1 - d / reach);
-  return c.amp * t ** 1.2;
+  const bowl = Math.exp(-(((wx - c.x) / 0.1) ** 2 + ((wz - (c.z - 0.13)) / 0.07) ** 2));
+  return c.amp * t ** 1.05 - 0.1 * c.amp * bowl;
 }
 
 /** Index of the lowest of the 8 neighbours, or -1 if the cell is a pit. */
@@ -175,7 +178,10 @@ export function generateTerrain(seed: string): TerrainResult {
       const wz = z + 0.1 * (fbm(x * 3, z * 3, salt + 8, 3) - 0.5);
       const range = 0.1 + 0.3 * smoothstep(0.1, 0.8, z);
       let h = range * (0.3 + 0.7 * ridged(wx * 5, wz * 3.5, salt));
-      for (const c of horns) h += hornHeight(c, x, z, salt);
+      let horn = 0;
+      for (const c of horns) horn += hornHeight(c, x, z, salt);
+      // Finger ridges and drainages branching down the massif, strongest on the high ground.
+      h += horn * (1 + 0.9 * (ridged(wx * 14, wz * 10, salt + 40, 4) - 0.4));
       heights[j * COLS + i] = h;
     }
   }
@@ -193,7 +199,7 @@ export function generateTerrain(seed: string): TerrainResult {
       const z = j / (ROWS - 1);
       const k = j * COLS + i;
       const high = smoothstep(0.45, 0.85, heights[k]! / hi);
-      heights[k] = heights[k]! + 0.09 * hi * high * (ridged(x * 38, z * 26, salt + 500, 2) - 0.45);
+      heights[k] = heights[k]! + 0.04 * hi * high * (ridged(x * 38, z * 26, salt + 500, 2) - 0.45);
     }
   }
 
