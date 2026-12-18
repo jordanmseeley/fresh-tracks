@@ -1,14 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { MAP_ASPECT, fit, project } from '../../src/render/projection';
-import { generateMountain, treeLineAt } from '../../src/model/mountain';
-import { plantTrees } from '../../src/render/trees';
+import { MAX_SKY, depthScale, fit, project } from '../../src/render/projection';
+import { generateMountain, heightAt, treeLineAt } from '../../src/model/mountain';
+import { plantTrees, shapeAt } from '../../src/render/trees';
+import { plantRock } from '../../src/render/rock';
+
+const VIEWPORTS = [
+  ['portrait phone', 390, 844],
+  ['short phone', 390, 664],
+  ['landscape', 1280, 800],
+  ['square', 800, 800],
+  ['ultrawide', 1920, 800],
+] as const;
 
 describe('project', () => {
+  const cam = fit(1280, 800);
+
   it('moves up the screen as z grows', () => {
     for (const h of [0, 0.5, 1]) {
       let prev = Infinity;
       for (let z = 0; z <= 1; z += 0.1) {
-        const { py } = project(0.5, z, h);
+        const { py } = project(0.5, z, h, cam);
         expect(py).toBeLessThan(prev);
         prev = py;
       }
@@ -18,42 +29,61 @@ describe('project', () => {
   it('moves up the screen as elevation grows', () => {
     let prev = Infinity;
     for (let h = 0; h <= 1; h += 0.1) {
-      const { py } = project(0.3, 0.4, h);
+      const { py } = project(0.3, 0.4, h, cam);
       expect(py).toBeLessThan(prev);
       prev = py;
     }
   });
 
-  it('keeps x left to right and the whole map inside its box', () => {
-    expect(project(0.2, 0.5, 0.3).px).toBeLessThan(project(0.8, 0.5, 0.3).px);
-    for (const [x, z, h] of [[0, 0, 0], [1, 0, 0], [0, 1, 1], [1, 1, 1]] as const) {
-      const { px, py } = project(x, z, h);
-      expect(px).toBeGreaterThanOrEqual(0);
-      expect(px).toBeLessThanOrEqual(MAP_ASPECT);
-      expect(py).toBeGreaterThanOrEqual(0);
-      expect(py).toBeLessThanOrEqual(1);
-    }
+  it('keeps x left to right', () => {
+    expect(project(0.2, 0.5, 0.3, cam).px).toBeLessThan(project(0.8, 0.5, 0.3, cam).px);
   });
 });
 
-describe('fit', () => {
-  it('contains the map and centres it on every screen', () => {
-    for (const [w, h] of [[1200, 600], [900, 600], [1280, 800], [390, 844], [390, 664], [600, 900]] as const) {
-      const f = fit(w, h);
-      expect(f.scale * f.aspect).toBeLessThanOrEqual(w + 1e-9);
-      expect(f.scale).toBeLessThanOrEqual(h + 1e-9);
-      expect(f.ox).toBeCloseTo(w - f.ox - f.scale * f.aspect);
-      if (w >= h) expect(f.oy).toBeCloseTo(h - f.oy - f.scale);
-      expect(f.oy + f.scale).toBeLessThanOrEqual(h + 1e-9);
-    }
+describe('fit: the terrain fills the frame', () => {
+  for (const [name, w, h] of VIEWPORTS) {
+    it(`covers the left, right and bottom edges, with at most a quarter sky: ${name}`, () => {
+      const cam = fit(w, h);
+      for (const seed of ['aspen', 'faceshot', 'seed-7']) {
+        const m = generateMountain(seed);
+        // The screen's left and right edges fall on ground, at every depth.
+        for (let z = 0; z <= 1; z += 0.05) {
+          expect(project(cam.x0, z, heightAt(m, cam.x0, z), cam).px).toBeLessThanOrEqual(0.5);
+          expect(project(cam.x1, z, heightAt(m, cam.x1, z), cam).px).toBeGreaterThanOrEqual(w - 0.5);
+        }
+        // The front edge of the world is below the bottom of the screen, for any x.
+        for (let x = cam.x0; x <= cam.x1; x += 0.02) {
+          expect(project(x, 0, heightAt(m, x, 0), cam).py).toBeGreaterThanOrEqual(h);
+        }
+      }
+      // Sky is only the strip above the far edge of the ground, and the world covers the crop.
+      expect(cam.horizon).toBeLessThanOrEqual(MAX_SKY * h);
+      expect(project(0.5, 1, 0, cam).py).toBeCloseTo(cam.horizon, 6);
+      expect(cam.x0).toBeGreaterThanOrEqual(0);
+      expect(cam.x1).toBeLessThanOrEqual(1);
+    });
+  }
+
+  it('shows the whole width of the world on wide screens and a central slice on phones', () => {
+    const wide = fit(1280, 800);
+    expect(wide.x0).toBeCloseTo(0);
+    expect(wide.x1).toBeCloseTo(1);
+    const phone = fit(390, 844);
+    expect(phone.x1 - phone.x0).toBeLessThan(0.7);
+    expect((phone.x0 + phone.x1) / 2).toBeCloseTo(0.5);
   });
 
-  it('keeps the wide map on landscape and a narrower one on upright phones', () => {
-    expect(fit(1280, 800).aspect).toBe(MAP_ASPECT);
-    const phone = fit(390, 664);
-    expect(phone.aspect).toBeLessThan(MAP_ASPECT);
-    // The map fills most of the phone screen's height instead of a thin strip.
-    expect(phone.scale / 664).toBeGreaterThan(0.7);
+  it('keeps the massif on screen: the summits land in the top half of a phone', () => {
+    for (const [, w, h] of VIEWPORTS) {
+      const cam = fit(w, h);
+      for (const seed of ['aspen', 'bluebird', 'cornice']) {
+        const peak = generateMountain(seed).peaks[0]!;
+        const { px, py } = project(peak.x, peak.z, peak.h, cam);
+        expect(py).toBeGreaterThan(0);
+        expect(py).toBeLessThan(0.5 * h);
+        if (w < h) expect(px).toBeGreaterThan(0);
+      }
+    }
   });
 });
 
@@ -67,7 +97,9 @@ describe('plantTrees', () => {
 
   it('plants only below the ragged tree line, and some trees', () => {
     const trees = flat(plantTrees(m));
-    expect(trees.length).toBeGreaterThan(200);
+    // A carpet: tens of thousands of tiny trees across the world.
+    expect(trees.length).toBeGreaterThan(15_000);
+    for (const t of trees) expect(t.size).toBeLessThan(8);
     for (const t of trees) expect(t.h).toBeLessThan(treeLineAt(m, t.x, t.z));
   });
 
@@ -83,7 +115,23 @@ describe('plantTrees', () => {
     const far = trees.filter((t) => treeLineAt(m, t.x, t.z) - t.h > 0.15);
     expect(near.length).toBeGreaterThan(0);
     expect(far.length).toBeGreaterThan(0);
-    const mean = (ts: typeof trees) => ts.reduce((s, t) => s + t.size / (1 - 0.18 * t.z), 0) / ts.length;
+    const mean = (ts: typeof trees) => ts.reduce((s, t) => s + t.size / depthScale(t.z), 0) / ts.length;
     expect(mean(near)).toBeLessThan(mean(far));
+  });
+});
+
+describe('plantRock', () => {
+  const m = generateMountain('cornice');
+
+  it('is deterministic and only draws thin streaks on steep ground above the trees', () => {
+    const a = plantRock(m).flat();
+    expect(a).toEqual(plantRock(generateMountain('cornice')).flat());
+    for (const s of a) {
+      expect(s.h).toBeGreaterThanOrEqual(m.treeLine);
+      expect(shapeAt(m, s.x, s.z).slope).toBeGreaterThan(1.6);
+      // Aligned with the fall line: a unit vector pointing downhill.
+      expect(Math.hypot(s.dx, s.dz)).toBeCloseTo(1, 5);
+      expect(s.fall).toBeLessThan(0);
+    }
   });
 });

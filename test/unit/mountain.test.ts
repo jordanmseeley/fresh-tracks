@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { generateMountain, heightAt, treeLineAt } from '../../src/model/mountain';
 
-const seeds = Array.from({ length: 40 }, (_, i) => `seed-${i}`);
+const seeds = Array.from({ length: 200 }, (_, i) => `seed-${i}`);
+// 200 seeds at ~60 ms each is a few seconds per test, so generate each once and share.
+const cache = new Map<string, ReturnType<typeof generateMountain>>();
+const mountain = (s: string) => cache.get(s) ?? (cache.set(s, generateMountain(s)), cache.get(s)!);
+/** Vitest's 5 s default is too tight for 200 seeds on a slow runner. */
+const SLOW = 120_000;
+const slow = (name: string, fn: () => void) => it(name, fn, SLOW);
 
 describe('generateMountain', () => {
-  it('is deterministic, and different seeds differ', () => {
+  slow('is deterministic, and different seeds differ', () => {
     for (const s of seeds.slice(0, 20)) {
       expect(generateMountain(s)).toEqual(generateMountain(s));
     }
@@ -13,9 +19,9 @@ describe('generateMountain', () => {
     expect(a.terrain.heights).not.toEqual(b.terrain.heights);
   });
 
-  it('has 2–3 peaks, tallest first, each a local maximum, spread apart in x', () => {
+  slow('has 2–3 peaks, tallest first, each a local maximum, spread apart in x', () => {
     for (const s of seeds) {
-      const m = generateMountain(s);
+      const m = mountain(s);
       const { cols, rows, heights } = m.terrain;
       expect(m.peaks.length).toBeGreaterThanOrEqual(2);
       expect(m.peaks.length).toBeLessThanOrEqual(3);
@@ -36,9 +42,9 @@ describe('generateMountain', () => {
     }
   });
 
-  it('keeps heights in [0, 1] with lower front rows than back rows', () => {
+  slow('keeps heights in [0, 1] with lower front rows than back rows', () => {
     for (const s of seeds) {
-      const { terrain: t } = generateMountain(s);
+      const { terrain: t } = mountain(s);
       let min = Infinity;
       let max = -Infinity;
       for (const h of t.heights) {
@@ -63,9 +69,9 @@ describe('generateMountain', () => {
     }
   });
 
-  it('has a nearly flat base area, with tree and snow lines in order', () => {
+  slow('has a nearly flat base area, with tree and snow lines in order', () => {
     for (const s of seeds) {
-      const m = generateMountain(s);
+      const m = mountain(s);
       let worst = 0;
       const e = 0.01;
       for (let a = 0; a < 16; a++) {
@@ -84,19 +90,38 @@ describe('generateMountain', () => {
     }
   });
 
-  it('fades the sides and front down into valley ground', () => {
+  slow('reaches valley ground at the front and foothills at the sides, never a box edge', () => {
     for (const s of seeds) {
-      const { terrain: t } = generateMountain(s);
-      const edge: number[] = [];
-      for (let r = 0; r < t.rows; r++) edge.push(t.heights[r * t.cols]!, t.heights[r * t.cols + t.cols - 1]!);
-      for (let c = 0; c < t.cols; c++) edge.push(t.heights[c]!);
-      for (const h of edge) expect(h).toBeLessThan(0.16);
+      const { terrain: t } = mountain(s);
+      // The front is low valley floor, and the sides are foothills well below the summits.
+      for (let c = 0; c < t.cols; c++) expect(t.heights[c]!).toBeLessThan(0.16);
+      for (let r = 0; r < t.rows; r++) {
+        expect(t.heights[r * t.cols]!).toBeLessThan(0.5);
+        expect(t.heights[r * t.cols + t.cols - 1]!).toBeLessThan(0.5);
+      }
     }
   });
 
-  it('builds sharp, jagged peaks rather than rounded domes', () => {
+  slow('has relief across the front half, not a flat apron', () => {
+    // The world must have relief right to its edges (ridges running toward the viewer), not a
+    // flat apron: the height varies along x in the front half for every seed.
     for (const s of seeds) {
-      const m = generateMountain(s);
+      const { terrain: t } = mountain(s);
+      for (const r of [Math.floor(t.rows * 0.25), Math.floor(t.rows * 0.45)]) {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let c = 0; c < t.cols; c++) {
+          lo = Math.min(lo, t.heights[r * t.cols + c]!);
+          hi = Math.max(hi, t.heights[r * t.cols + c]!);
+        }
+        expect(hi - lo).toBeGreaterThan(0.04);
+      }
+    }
+  });
+
+  slow('builds sharp, jagged peaks rather than rounded domes', () => {
+    for (const s of seeds) {
+      const m = mountain(s);
       const { cols, rows, heights } = m.terrain;
       const p = m.peaks[0]!;
       expect(p.h).toBeGreaterThan(0.9);
@@ -124,9 +149,9 @@ describe('generateMountain', () => {
     }
   });
 
-  it('has a ragged tree line that varies across the map but stays below the snow line', () => {
+  slow('has a ragged tree line that varies across the map but stays below the snow line', () => {
     for (const s of seeds.slice(0, 10)) {
-      const m = generateMountain(s);
+      const m = mountain(s);
       let lo = Infinity;
       let hi = -Infinity;
       for (let k = 0; k < 40; k++) {
@@ -139,7 +164,7 @@ describe('generateMountain', () => {
     }
   });
 
-  it('samples bilinearly', () => {
+  slow('samples bilinearly', () => {
     const m = generateMountain('sample');
     const { cols, heights } = m.terrain;
     expect(heightAt(m, 0, 0)).toBeCloseTo(heights[0]!, 6);
@@ -148,10 +173,11 @@ describe('generateMountain', () => {
     expect(heightAt(m, 0.5 / (cols - 1), 0.5 / (m.terrain.rows - 1))).toBeCloseTo(mid, 6);
   });
 
-  it('runs in under 150 ms per seed', () => {
+  slow('runs in under 150 ms per seed', () => {
     generateMountain('warmup');
+    const fresh = Array.from({ length: 20 }, (_, i) => `timing-${i}`);
     const start = performance.now();
-    for (const s of seeds) generateMountain(s);
-    expect((performance.now() - start) / seeds.length).toBeLessThan(150);
+    for (const s of fresh) generateMountain(s);
+    expect((performance.now() - start) / fresh.length).toBeLessThan(150);
   });
 });

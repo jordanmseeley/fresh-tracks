@@ -30,8 +30,6 @@ const ROWS = 140;
 const BASE_H = 0.06;
 const BASE_FLAT_RADIUS = 0.08;
 const BASE_BLEND_RADIUS = 0.22;
-/** Elevation the map fades to at its sides and front: low valley ground. */
-const VALLEY_H = 0.05;
 /** Peaks must be at least this far apart in x (the tests allow 0.2). */
 const MIN_PEAK_DX = 0.22;
 
@@ -47,14 +45,13 @@ interface Horn {
 /** Pick 2–3 peak centres toward the back, spread apart in x. */
 function pickHorns(rng: Rng): Horn[] {
   const count = rng() < 0.5 ? 2 : 3;
-  const slot = 0.84 / count;
   const horns: Horn[] = [];
   for (let i = 0; i < count; i++) {
-    // One centre per slot keeps them well apart; jitter stays inside the slot's middle.
-    const x = 0.08 + slot * (i + 0.4 + rng() * 0.2);
+    // Spaced across the middle of the world, so any screen's crop holds the massif.
+    const x = 0.5 + (i - (count - 1) / 2) * 0.25 + (rng() - 0.5) * 0.04;
     horns.push({
       x,
-      z: 0.55 + rng() * 0.3,
+      z: 0.6 + rng() * 0.22,
       amp: 0.5 + rng() * 0.2,
       radius: 0.34 + rng() * 0.07,
       ridges: 4 + Math.floor(rng() * 3),
@@ -167,27 +164,46 @@ export function generateTerrain(seed: string): TerrainResult {
   const salt = Math.floor(rng() * 0x7fffffff);
   const horns = pickHorns(rng);
   const base = { x: 0.4 + rng() * 0.2, z: 0.1 };
+  // The massif's centre: finger ridges radiate from here toward the viewer and the sides.
+  const cx = 0.5 + (rng() - 0.5) * 0.1;
+  const cz = 0.68 + rng() * 0.06;
 
   const heights = new Float32Array(COLS * ROWS);
   for (let j = 0; j < ROWS; j++) {
     const z = j / (ROWS - 1);
     for (let i = 0; i < COLS; i++) {
       const x = i / (COLS - 1);
-      // Light domain warping, then ridged noise on a rising back range.
-      const wx = x + 0.1 * (fbm(x * 3, z * 3, salt + 7, 3) - 0.5);
-      const wz = z + 0.1 * (fbm(x * 3, z * 3, salt + 8, 3) - 0.5);
-      const range = 0.1 + 0.3 * smoothstep(0.1, 0.8, z);
-      let h = range * (0.3 + 0.7 * ridged(wx * 5, wz * 3.5, salt));
+      // Light domain warping so ridges wander rather than run dead straight.
+      const wx = x + 0.08 * (fbm(x * 3, z * 3, salt + 7, 3) - 0.5);
+      const wz = z + 0.08 * (fbm(x * 3, z * 3, salt + 8, 3) - 0.5);
+
+      // Polar coordinates about the massif: ridge lines of constant angle fan out from it.
+      const u = wx - cx;
+      const v = (wz - cz) * 0.9;
+      const r = Math.hypot(u * 0.85, v);
+      const theta = Math.atan2(v, u) + 0.7 * (fbm(wx * 4, wz * 4, salt + 21, 3) - 0.5);
+      // Noise that changes quickly with angle and slowly with radius gives long fingers,
+      // and the second octave at a higher frequency splits them into branches.
+      const fingers = ridged(theta * 4.2, r * 2.4, salt + 30, 4);
+      const spurs = ridged(theta * 11, r * 4.5, salt + 60, 3);
+      const ridge = Math.min(1, 0.7 * fingers + 0.45 * spurs);
+
+      // A broad foothill dome around the massif that carries the fingers to the screen's
+      // edges, over a ground that tilts up toward the back.
+      const dome = (1 - smoothstep(0, 0.78, r)) ** 1.35;
+      const tilt = 0.03 + 0.1 * z ** 1.2;
+      let h = tilt + 0.34 * dome * (0.2 + 0.8 * ridge ** 1.15);
+
       let horn = 0;
       for (const c of horns) horn += hornHeight(c, x, z, salt);
-      // Finger ridges and drainages branching down the massif, strongest on the high ground.
-      h += horn * (1 + 0.9 * (ridged(wx * 14, wz * 10, salt + 40, 4) - 0.4));
+      // Horns are carved by the same fingers, so the ridges run on into the foothills.
+      h += horn * (0.55 + 0.75 * ridge);
       heights[j * COLS + i] = h;
     }
   }
 
   thermal(heights, 6, 0.013);
-  hydraulic(heights, 5, 0.012);
+  hydraulic(heights, 7, 0.014);
 
   // A ragged skyline: small notches and jags, strongest near the summits. Added after
   // erosion so the gullies don't smooth them away.
@@ -203,8 +219,7 @@ export function generateTerrain(seed: string): TerrainResult {
     }
   }
 
-  // Normalise to [0, 1]; then fade the sides and front down into valley ground so the
-  // map never ends in a box, and ease the area around the base down to a flat shelf.
+  // Normalise to [0, 1], and ease the area around the base down to a flat shelf.
   let lo = Infinity;
   hi = -Infinity;
   for (const h of heights) {
@@ -217,13 +232,9 @@ export function generateTerrain(seed: string): TerrainResult {
       const x = i / (COLS - 1);
       const k = j * COLS + i;
       const h = (heights[k]! - lo) / (hi - lo);
-      const edge =
-        smoothstep(0.0, 0.22, Math.min(x, 1 - x)) * smoothstep(0.0, 0.3, z);
-      const valley = VALLEY_H + 0.03 * fbm(x * 8, z * 8, salt + 900, 3);
-      const faded = valley + (h - valley) * edge;
       const d = Math.hypot(x - base.x, z - base.z);
       const keep = smoothstep(BASE_FLAT_RADIUS, BASE_BLEND_RADIUS, d);
-      heights[k] = Math.min(1, Math.max(0, BASE_H + (faded - BASE_H) * keep));
+      heights[k] = Math.min(1, Math.max(0, BASE_H + (h - BASE_H) * keep));
     }
   }
 
@@ -256,9 +267,15 @@ function findPeaks(t: Terrain): Peak[] {
   candidates.sort((a, b) => b.h - a.h || a.x - b.x || a.z - b.z);
   const top = candidates[0]!.h;
   const peaks: Peak[] = [];
-  for (const c of candidates) {
-    if (peaks.length === 3 || c.h < top * 0.55) break;
-    if (peaks.every((p) => Math.abs(p.x - c.x) >= MIN_PEAK_DX)) peaks.push(c);
+  // Prefer clearly separate summits; if the horns merged into one massif, settle for lower
+  // shoulders so there are always at least two.
+  for (const floor of [0.55, 0.4, 0.25, 0]) {
+    peaks.length = 0;
+    for (const c of candidates) {
+      if (peaks.length === 3 || c.h < top * floor) break;
+      if (peaks.every((p) => Math.abs(p.x - c.x) >= MIN_PEAK_DX)) peaks.push(c);
+    }
+    if (peaks.length >= 2) break;
   }
   return peaks;
 }
