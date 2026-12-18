@@ -3,7 +3,7 @@ export type RGB = readonly [number, number, number];
 
 export const palette = {
   skyTop: [104, 160, 214] as RGB,
-  skyHorizon: [226, 238, 248] as RGB,
+  skyHorizon: [196, 218, 240] as RGB,
   /** Distant things fade toward this. */
   fog: [196, 218, 240] as RGB,
   farRange: [160, 190, 224] as RGB,
@@ -15,7 +15,7 @@ export const palette = {
   snow: { lit: [252, 254, 255] as RGB, shadow: [118, 168, 222] as RGB },
   rock: { lit: [86, 104, 140] as RGB, shadow: [34, 50, 92] as RGB },
   forest: { lit: [84, 138, 98] as RGB, shadow: [30, 72, 92] as RGB },
-  meadow: { lit: [168, 200, 126] as RGB, shadow: [84, 138, 112] as RGB },
+  meadow: { lit: [196, 224, 200] as RGB, shadow: [110, 160, 150] as RGB },
   /** Along a lit ridge crest. */
   crest: [255, 255, 255] as RGB,
 
@@ -41,12 +41,7 @@ export function smoothstep(a: number, b: number, v: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Atmospheric fade: the further back (z), the closer to the fog colour. */
-export function fade(c: RGB, z: number): RGB {
-  return mix(c, palette.fog, fogAmount(z));
-}
-
-/** How much haze lies over ground at depth z (0 front, 1 back). */
+/** How much haze lies over ground at depth z (0 front, 1 back): none up close, then thickening. */
 export function fogAmount(z: number): number {
-  return 0.7 * z ** 1.25;
+  return 0.85 * smoothstep(0.3, 1, z) ** 1.3;
 }
