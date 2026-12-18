@@ -1,0 +1,64 @@
+# Merges the builder's PRs without the owner when all of these hold:
+#   - the PR was opened by the builder (claude[bot]) and isn't a draft
+#   - it has no `visual` or `hold` label
+#   - the reviewer's latest review of the current commit starts with "Ready to merge"
+#   - the `test` and `visual` checks passed on the current commit
+# It re-checks whenever CI or the reviewer finishes, or a label comes off.
+name: Auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI, Claude reviewer]
+    types: [completed]
+  pull_request:
+    types: [unlabeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  checks: read
+
+concurrency:
+  group: automerge-${{ github.event.workflow_run.head_branch || github.head_ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: github.event_name == 'pull_request' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch || github.head_ref }}
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          [ -z "$pr" ] && { echo "No open PR for $BRANCH"; exit 0; }
+          info=$(gh api "repos/$GH_REPO/pulls/$pr")
+          author=$(jq -r .user.login <<<"$info")
+          draft=$(jq -r .draft <<<"$info")
+          sha=$(jq -r .head.sha <<<"$info")
+          labels=$(jq -r '[.labels[].name] | join(",")' <<<"$info")
+          echo "PR #$pr by $author at $sha, labels: $labels"
+
+          [ "$author" = "claude[bot]" ] || { echo "Not a builder PR: the owner merges it."; exit 0; }
+          [ "$draft" = "false" ] || { echo "Draft."; exit 0; }
+          case ",$labels," in *,visual,*|*,hold,*) echo "Labeled visual or hold: waiting for the owner."; exit 0;; esac
+
+          verdict=$(gh api "repos/$GH_REPO/pulls/$pr/reviews" --paginate \
+            --jq "[.[] | select(.user.login == \"claude[bot]\" and .commit_id == \"$sha\")] | last | .body // \"\"")
+          case "$verdict" in
+            "Ready to merge"*|"**Ready to merge"*) ;;
+            *) echo "No 'Ready to merge' review on $sha yet."; exit 0;;
+          esac
+
+          for check in test visual; do
+            c=$(gh api "repos/$GH_REPO/commits/$sha/check-runs?check_name=$check" --jq '[.check_runs[].conclusion] | last // "pending"')
+            [ "$c" = "success" ] || { echo "Check '$check' is $c."; exit 0; }
+          done
+
+          echo "All gates passed. Merging #$pr."
+          gh pr merge "$pr" --squash --delete-branch --match-head-commit "$sha"
+          gh workflow run pages.yml --ref main

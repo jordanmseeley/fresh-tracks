@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  # Golden-seed screenshots must match the committed baselines. A PR that changes
+  # the art has to regenerate them (npm run visual:update), which the next job spots.
+  visual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run visual
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-diffs
+          path: test-results/
+          retention-days: 14
+
+  # Labels a PR `visual` if it changes any golden screenshot (or the harness), so it
+  # waits for the owner instead of auto-merging. GitHub's PR diff shows the before
+  # and after images side by side.
+  visual-label:
+    if: github.event_name == 'pull_request'
+    needs: visual
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE"...HEAD -- test/visual/ playwright.config.ts)
+          if [ -n "$changed" ]; then
+            echo "Visual changes:"; echo "$changed"
+            gh pr edit "$PR" --add-label visual
+            if ! gh pr view "$PR" --json comments --jq '.comments[].body' | grep -q '<!-- visual-notice -->'; then
+              gh pr comment "$PR" --body "$(printf '<!-- visual-notice -->\n**This PR changes how the map looks**, so it will not auto-merge. Compare the before and after screenshots in the *Files changed* tab (swipe or onion skin), then merge it yourself if it looks right.\n\nChanged:\n```\n%s\n```' "$changed")"
+            fi
+          else
+            gh pr edit "$PR" --remove-label visual 2>/dev/null || true
+          fi

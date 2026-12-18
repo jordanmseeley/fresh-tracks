@@ -1,0 +1,25 @@
+{
+  "name": "fresh-tracks",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fill in the blanks, then watch a hand-painted ski mountain appear with every run named after your words.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "test": "tsc --noEmit && vitest run",
+    "visual": "playwright test",
+    "visual:update": "playwright test --update-snapshots"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,66 @@
+# Reviewer agent. A separate agent from the builder. Its verdict is one of the
+# gates for auto-merge, so it is the last check before code reaches the live site.
+name: Claude reviewer
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # PRs opened by the builder come from the Claude app's bot; review those too.
+          allowed_bots: claude
+          # Trust only the builder's PRs and the owner's to run npm test.
+          restrict_untrusted_prs: ${{ github.event.pull_request.user.login != 'claude[bot]' && github.event.pull_request.author_association != 'OWNER' }}
+          claude_args: |
+            --max-turns 20
+            --allowedTools "Bash(gh:*),Bash(git:*),Bash(npm test:*),Bash(npm run build:*),Read,Glob,Grep"
+          prompt: |
+            You are the reviewer for PR #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+            You did not write this code. If you say it is ready, it merges to the live site with no
+            human looking at it, so be strict.
+
+            1. Read CLAUDE.md and PRODUCT.md.
+            2. Find the issue this PR closes (gh pr view, gh issue view). Read its approved plan comment
+               and any research note it links to under research/.
+            3. Check, in this order:
+               - Does the change do what the plan's acceptance criteria say? Check each one.
+               - Does it stay inside the approved plan? Anything beyond it is a reason to request changes.
+               - Correctness and edge cases. Run `npm test` and `npm run build`.
+               - The rules in PRODUCT.md, especially: the model in src/model/ stays pure (no DOM, no canvas,
+                 no Math.random); built-in name templates stay clean; no trademarked names; nothing added to
+                 the page beyond the game (no footer, credits, analytics or tracking).
+               - If the change affects pixels, were the baselines in test/visual/baselines/ regenerated?
+                 Were the golden seeds in test/visual/seeds.ts left alone?
+               - No workflow, secret or branch-protection changes.
+            4. Post one review with `gh pr review --comment` (GitHub won't let you approve PRs opened by
+               the Claude app). Its first line must be exactly one of:
+                 Ready to merge
+                 Changes requested
+               then a short, numbered list. Be specific and brief. Say "Ready to merge" only if you would
+               be comfortable with it on the live site right now.
+            Never merge, push or edit files.
