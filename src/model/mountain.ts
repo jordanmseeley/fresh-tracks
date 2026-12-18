@@ -7,9 +7,11 @@
  */
 import { valueNoise, fbm } from './noise';
 import { createRng } from './rng';
+import { findCrests, type Crest } from './crests';
 import { generateTerrain, type Peak, type Terrain } from './terrain';
 
 export type { Peak, Terrain } from './terrain';
+export type { Crest, CrestPoint } from './crests';
 
 export interface Mountain {
   seed: string;
@@ -25,6 +27,8 @@ export interface Mountain {
   raggedSalt: number;
   /** A gentle, nearly flat area near the front for the village and lift bottoms. */
   base: { x: number; z: number };
+  /** Ridge crest lines, for the painter's light/shadow edge along each ridge. */
+  crests: Crest[];
 }
 
 export function generateMountain(seed: string): Mountain {
@@ -34,7 +38,7 @@ export function generateMountain(seed: string): Mountain {
   const treeLine = 0.27 + rng() * 0.07;
   const snowLine = treeLine + 0.06 + rng() * 0.05;
   const raggedSalt = Math.floor(rng() * 0x7fffffff);
-  return { seed, terrain, peaks, treeLine, snowLine, raggedSalt, base };
+  return { seed, terrain, peaks, treeLine, snowLine, raggedSalt, base, crests: findCrests(terrain) };
 }
 
 /** Elevation at ground position (x, z), bilinearly sampled and clamped to the map. */
