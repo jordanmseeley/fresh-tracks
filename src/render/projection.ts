@@ -10,8 +10,8 @@ export const MAP_ASPECT = 1.5;
 /** How much the far edge narrows relative to the front (a gentle perspective). */
 const TAPER = 0.18;
 /** Vertical room for ground depth and for full elevation, in map units. */
-const DEPTH = 0.42;
-const RISE = 0.5;
+const DEPTH = 0.36;
+const RISE = 0.57;
 const FRONT_Y = 0.94;
 
 export interface Point {
@@ -40,8 +40,19 @@ export interface Fit {
   oy: number;
 }
 
-/** Contain, not crop: the whole map fits and is centred; the sky fills the rest. */
-export function fit(viewW: number, viewH: number): Fit {
+/**
+ * Landscape screens: contain, not crop; the whole map fits, centred, and the sky and
+ * valley fill the rest. Portrait screens: the map's height fills the screen and the
+ * sides are cropped, centred on `focusX` (a map x, e.g. the middle of the peaks).
+ */
+export function fit(viewW: number, viewH: number, focusX = MAP_ASPECT / 2): Fit {
+  if (viewH > viewW) {
+    const scale = viewH;
+    const mapW = MAP_ASPECT * scale;
+    // Never slide the map so far that its edge shows inside the screen.
+    const ox = Math.min(0, Math.max(viewW - mapW, viewW / 2 - focusX * scale));
+    return { scale, ox, oy: 0 };
+  }
   const scale = Math.min(viewW / MAP_ASPECT, viewH);
   return {
     scale,

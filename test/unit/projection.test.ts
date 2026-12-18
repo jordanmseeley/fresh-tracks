@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAP_ASPECT, fit, project } from '../../src/render/projection';
-import { generateMountain } from '../../src/model/mountain';
+import { generateMountain, treeLineAt } from '../../src/model/mountain';
 import { plantTrees } from '../../src/render/trees';
 
 describe('project', () => {
@@ -37,14 +37,34 @@ describe('project', () => {
 });
 
 describe('fit', () => {
-  it('contains the map and centres it, wide or tall', () => {
-    for (const [w, h] of [[1200, 600], [390, 844], [900, 600]] as const) {
+  it('on landscape screens contains the map and centres it', () => {
+    for (const [w, h] of [[1200, 600], [900, 600], [1280, 800]] as const) {
       const f = fit(w, h);
       expect(f.scale * MAP_ASPECT).toBeLessThanOrEqual(w + 1e-9);
       expect(f.scale).toBeLessThanOrEqual(h + 1e-9);
       expect(f.ox).toBeCloseTo(w - f.ox - f.scale * MAP_ASPECT);
       expect(f.oy).toBeCloseTo(h - f.oy - f.scale);
     }
+  });
+
+  it('on portrait screens fills the height, crops the sides and centres on the focus', () => {
+    for (const [w, h] of [[390, 844], [390, 664], [600, 900]] as const) {
+      const f = fit(w, h, 0.9);
+      expect(f.scale).toBe(h);
+      expect(f.oy).toBe(0);
+      // The map still covers the whole screen; no edge shows.
+      expect(f.ox).toBeLessThanOrEqual(0);
+      expect(f.ox + MAP_ASPECT * f.scale).toBeGreaterThanOrEqual(w);
+      // The focus sits at the middle of the screen.
+      expect(f.ox + 0.9 * f.scale).toBeCloseTo(w / 2);
+    }
+  });
+
+  it('never slides the map past its own edges', () => {
+    const w = 390;
+    const h = 664;
+    expect(fit(w, h, 0).ox).toBe(0);
+    expect(fit(w, h, MAP_ASPECT).ox).toBeCloseTo(w - MAP_ASPECT * h);
   });
 });
 
@@ -56,15 +76,25 @@ describe('plantTrees', () => {
     expect(flat(plantTrees(m))).toEqual(flat(plantTrees(generateMountain('aspen'))));
   });
 
-  it('plants only below the tree line, and some trees', () => {
+  it('plants only below the ragged tree line, and some trees', () => {
     const trees = flat(plantTrees(m));
     expect(trees.length).toBeGreaterThan(200);
-    for (const t of trees) expect(t.h).toBeLessThan(m.treeLine);
+    for (const t of trees) expect(t.h).toBeLessThan(treeLineAt(m, t.x, t.z));
   });
 
   it('orders each row back to front', () => {
     for (const bucket of plantTrees(m)) {
       for (let i = 1; i < bucket.length; i++) expect(bucket[i - 1]!.z).toBeGreaterThanOrEqual(bucket[i]!.z);
     }
+  });
+
+  it('thins out and shrinks trees as they near the tree line', () => {
+    const trees = flat(plantTrees(m));
+    const near = trees.filter((t) => treeLineAt(m, t.x, t.z) - t.h < 0.04);
+    const far = trees.filter((t) => treeLineAt(m, t.x, t.z) - t.h > 0.15);
+    expect(near.length).toBeGreaterThan(0);
+    expect(far.length).toBeGreaterThan(0);
+    const mean = (ts: typeof trees) => ts.reduce((s, t) => s + t.size / (1 - 0.18 * t.z), 0) / ts.length;
+    expect(mean(near)).toBeLessThan(mean(far));
   });
 });

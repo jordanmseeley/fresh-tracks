@@ -8,11 +8,16 @@ export const palette = {
   fog: [214, 226, 238] as RGB,
   farRange: [186, 205, 226] as RGB,
 
+  /** The valley floor the map fades into at its sides and front. */
+  valley: [98, 138, 104] as RGB,
+
   // Each surface has a lit and a shadow colour; slope against the light blends them.
-  snow: { lit: [255, 252, 244] as RGB, shadow: [148, 170, 216] as RGB },
-  rock: { lit: [200, 172, 150] as RGB, shadow: [98, 100, 142] as RGB },
-  forest: { lit: [96, 146, 100] as RGB, shadow: [38, 80, 94] as RGB },
-  meadow: { lit: [190, 204, 142] as RGB, shadow: [104, 144, 124] as RGB },
+  snow: { lit: [255, 255, 255] as RGB, shadow: [132, 160, 214] as RGB },
+  rock: { lit: [168, 178, 196] as RGB, shadow: [58, 70, 108] as RGB },
+  forest: { lit: [84, 138, 98] as RGB, shadow: [30, 72, 92] as RGB },
+  meadow: { lit: [176, 196, 138] as RGB, shadow: [92, 136, 118] as RGB },
+  /** Along a lit ridge crest. */
+  crest: [255, 255, 255] as RGB,
 
   tree: {
     light: [78, 144, 98] as RGB,
@@ -37,5 +42,5 @@ export function smoothstep(a: number, b: number, v: number): number {
 
 /** Atmospheric fade: the further back (z), the closer to the fog colour. */
 export function fade(c: RGB, z: number): RGB {
-  return mix(c, palette.fog, 0.5 * z ** 1.3);
+  return mix(c, palette.fog, 0.4 * z ** 1.5);
 }

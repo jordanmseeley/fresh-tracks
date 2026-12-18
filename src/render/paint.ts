@@ -1,11 +1,11 @@
 import type { Mountain } from '../model/mountain';
 import { createRng } from '../model/rng';
-import { MAP_ASPECT, fit } from './projection';
+import { MAP_ASPECT, fit, project } from './projection';
 import { css, palette } from './palette';
 import { renderTerrainLayer } from './terrainLayer';
 
 /** Widest terrain layer we cache, in device pixels. */
-const MAX_LAYER_PX = 2400;
+const MAX_LAYER_PX = 1800;
 
 /** The expensive part (terrain and trees) is cached per mountain; resizes just re-composite. */
 const layers = new WeakMap<Mountain, HTMLCanvasElement>();
@@ -36,12 +36,34 @@ export function paint(canvas: HTMLCanvasElement, mountain: Mountain): void {
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, w, h);
 
-  const { scale, ox, oy } = fit(w, h);
+  // Portrait screens crop the sides, centred on the peaks.
+  const focus = mountain.peaks.reduce((sum, p) => sum + project(p.x, p.z, p.h).px, 0) / mountain.peaks.length;
+  const { scale, ox, oy } = fit(w, h, focus);
   paintFarRange(ctx, mountain, { w, h, scale, ox, oy });
+  paintValley(ctx, w, h, oy, scale);
 
   const layer = layerFor(mountain, MAP_ASPECT * scale * dpr);
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(layer, ox, oy, MAP_ASPECT * scale, scale);
+}
+
+/**
+ * Valley ground behind the terrain: hazy where it meets the far range, deepening to
+ * forest green toward the viewer. The terrain's edges dissolve into this.
+ */
+function paintValley(ctx: CanvasRenderingContext2D, w: number, h: number, oy: number, scale: number): void {
+  const top = oy + 0.45 * scale;
+  const bottom = oy + 0.95 * scale;
+  const [fr, fg, fb] = palette.fog;
+  const [vr, vg, vb] = palette.valley;
+  const g = ctx.createLinearGradient(0, top, 0, bottom);
+  g.addColorStop(0, `rgba(${fr},${fg},${fb},0)`);
+  g.addColorStop(0.5, `rgba(${fr},${fg},${fb},0.7)`);
+  g.addColorStop(1, `rgb(${vr},${vg},${vb})`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, top, w, bottom - top);
+  ctx.fillStyle = css(palette.valley);
+  ctx.fillRect(0, bottom - 1, w, Math.max(0, h - bottom) + 1);
 }
 
 /** A faint, pale silhouette behind the mountain, running right across the viewport. */

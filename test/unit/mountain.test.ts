@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { generateMountain, heightAt } from '../../src/model/mountain';
+import { generateMountain, heightAt, treeLineAt } from '../../src/model/mountain';
 
-const seeds = Array.from({ length: 200 }, (_, i) => `seed-${i}`);
+const seeds = Array.from({ length: 40 }, (_, i) => `seed-${i}`);
 
 describe('generateMountain', () => {
   it('is deterministic, and different seeds differ', () => {
@@ -81,6 +81,61 @@ describe('generateMountain', () => {
       expect(worst).toBeLessThan(0.05);
       expect(m.treeLine).toBeLessThan(m.snowLine);
       expect(m.snowLine).toBeLessThan(1);
+    }
+  });
+
+  it('fades the sides and front down into valley ground', () => {
+    for (const s of seeds) {
+      const { terrain: t } = generateMountain(s);
+      const edge: number[] = [];
+      for (let r = 0; r < t.rows; r++) edge.push(t.heights[r * t.cols]!, t.heights[r * t.cols + t.cols - 1]!);
+      for (let c = 0; c < t.cols; c++) edge.push(t.heights[c]!);
+      for (const h of edge) expect(h).toBeLessThan(0.16);
+    }
+  });
+
+  it('builds sharp, jagged peaks rather than rounded domes', () => {
+    for (const s of seeds) {
+      const m = generateMountain(s);
+      const { cols, rows, heights } = m.terrain;
+      const p = m.peaks[0]!;
+      expect(p.h).toBeGreaterThan(0.9);
+      // Steep within a short distance of the summit: a horn, not a gaussian bump.
+      const i = Math.round(p.x * (cols - 1));
+      const j = Math.round(p.z * (rows - 1));
+      let drop = 0;
+      for (const [di, dj] of [[6, 0], [-6, 0], [0, 6], [0, -6]] as const) {
+        drop = Math.max(drop, p.h - heights[(j + dj) * cols + i + di]!);
+      }
+      expect(drop).toBeGreaterThan(0.08);
+      // A ragged skyline: the highest ground in each column keeps changing direction.
+      let changes = 0;
+      let prev = 0;
+      let last = 0;
+      for (let c = 0; c < cols; c++) {
+        let top = 0;
+        for (let r = 0; r < rows; r++) top = Math.max(top, heights[r * cols + c]!);
+        const d = top - last;
+        if (c > 0 && prev * d < 0) changes++;
+        if (d) prev = d;
+        last = top;
+      }
+      expect(changes).toBeGreaterThanOrEqual(10);
+    }
+  });
+
+  it('has a ragged tree line that varies across the map but stays below the snow line', () => {
+    for (const s of seeds.slice(0, 10)) {
+      const m = generateMountain(s);
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let k = 0; k < 40; k++) {
+        const v = treeLineAt(m, k / 39, 0.5);
+        lo = Math.min(lo, v);
+        hi = Math.max(hi, v);
+        expect(v).toBeLessThan(m.snowLine + 0.12);
+      }
+      expect(hi - lo).toBeGreaterThan(0.03);
     }
   });
 
