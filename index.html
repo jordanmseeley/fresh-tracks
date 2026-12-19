@@ -1,14 +1,85 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#cfe3f2" />
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,interactive-widget=resizes-content"
+    />
     <title>Fresh Tracks</title>
-    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <canvas id="map" aria-label="Ski trail map"></canvas>
-    <script type="module" src="/src/main.ts"></script>
+    <main id="play">
+      <svg id="view" viewBox="0 0 1440 560" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <g id="fir">
+            <path d="M0 0L-15 39H-9L-22 64H-15L-29 94H29L15 64H22L9 39H15Z" />
+            <path fill="#bfdfeb" d="M0 0L-15 39L-4 31L-12 61L-1 51Z" />
+          </g>
+        </defs>
+        <path
+          fill="#b3d6e5"
+          d="M0 120L136 25L262 167L436 67L581 226L744 166L865 218L1032 84L1170 166L1324 0L1440 130V560H0Z"
+        />
+        <path
+          fill="#fffaf0"
+          d="M0 172L171 64L277 131L400 54L573 232L673 270L764 235L869 254L1045 71L1118 136L1226 28L1440 164V560H0Z"
+        />
+        <path
+          fill="#85b5d4"
+          d="M0 172L171 64L97 173L194 129L277 131L400 54L339 152L398 108L382 206L453 175L419 116L573 232L673 270L546 301L0 368ZM764 235L869 254L1045 71L1004 176L1061 145L1027 232L1118 136L1226 28L1177 159L1216 121L1179 251L1440 164V395Z"
+        />
+        <path fill="#4687a7" d="M0 147Q253 144 484 298T1006 278Q1208 144 1440 169V560H0Z" />
+        <path fill="#e9f5f5" d="M0 209Q226 160 493 313T939 348L1440 225V560H0Z" />
+        <path fill="#b5daeb" d="M0 316Q293 235 559 395T993 461L1440 301V560H0Z" />
+        <path fill="#255e78" d="M0 230Q318 268 586 470T1440 310V560H0Z" />
+        <g id="woods"></g>
+        <path fill="#103551" d="M0 350Q720 700 1440 350V560H0Z" />
+      </svg>
+      <section id="intro">
+        <h1>Fresh<br />Tracks</h1>
+        <p>Ten words. One surprise.<br />The sillier, the better.</p>
+        <button class="primary" id="start">Let’s play &nbsp; →</button>
+      </section>
+      <form id="card" hidden>
+        <header><button type="button" id="back">← Back</button><span id="count"></span></header>
+        <div id="progress" aria-hidden="true"></div>
+        <div aria-live="polite">
+          <label for="answer"></label>
+          <p id="hint"></p>
+        </div>
+        <input
+          id="answer"
+          aria-describedby="hint"
+          maxlength="16"
+          autocomplete="off"
+          enterkeyhint="next"
+          required
+        />
+        <button type="button" id="suggest">Suggest a word</button>
+        <footer><button class="primary" id="next">Next →</button></footer>
+      </form>
+    </main>
+    <canvas hidden tabindex="-1" role="img"></canvas>
+    <nav id="actions" hidden>
+      <button id="list">Trail guide</button><button id="edit">Edit words</button
+      ><button id="again">Play again</button>
+    </nav>
+    <dialog>
+      <header>
+        <h2>Your trails</h2>
+        <button id="close" aria-label="Close">✕</button>
+      </header>
+      <ul></ul>
+    </dialog>
+    <dialog id="editor">
+      <header>
+        <h2>Edit words</h2>
+        <button id="cancel" aria-label="Close editor">✕</button>
+      </header>
+      <div id="choices"></div>
+    </dialog>
+    <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
