@@ -135,6 +135,23 @@ describe('plantRock', () => {
     }
   });
 
+  it('waits for downhill rock tips before painting on a phone', () => {
+    const cam = fit(390, 844);
+    const rows = plantRock(m, cam);
+    let delayed = 0;
+    rows.forEach((strokes, row) => {
+      for (const s of strokes) {
+        const head = Math.floor(s.z * rows.length);
+        expect(row).toBeLessThanOrEqual(head);
+        if (row < head) {
+          expect(s.dz).toBeLessThan(0);
+          delayed++;
+        }
+      }
+    });
+    expect(delayed).toBeGreaterThan(0);
+  });
+
   it('groups streaks into chutes and bands: none stands alone', () => {
     const a = plantRock(m).flat();
     expect(a.length).toBeGreaterThan(20);
