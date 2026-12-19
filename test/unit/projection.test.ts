@@ -123,15 +123,41 @@ describe('plantTrees', () => {
 describe('plantRock', () => {
   const m = generateMountain('cornice');
 
-  it('is deterministic and only draws thin streaks on steep ground above the trees', () => {
+  it('is deterministic and only draws bold streaks on steep ground above the trees', () => {
     const a = plantRock(m).flat();
     expect(a).toEqual(plantRock(generateMountain('cornice')).flat());
     for (const s of a) {
       expect(s.h).toBeGreaterThanOrEqual(m.treeLine);
-      expect(shapeAt(m, s.x, s.z).slope).toBeGreaterThan(1.6);
+      expect(shapeAt(m, s.x, s.z).slope).toBeGreaterThan(0.85);
       // Aligned with the fall line: a unit vector pointing downhill.
       expect(Math.hypot(s.dx, s.dz)).toBeCloseTo(1, 5);
       expect(s.fall).toBeLessThan(0);
+    }
+  });
+
+  it('waits for downhill rock tips before painting on a phone', () => {
+    const cam = fit(390, 844);
+    const rows = plantRock(m, cam);
+    let delayed = 0;
+    rows.forEach((strokes, row) => {
+      for (const s of strokes) {
+        const head = Math.floor(s.z * rows.length);
+        expect(row).toBeLessThanOrEqual(head);
+        if (row < head) {
+          expect(s.dz).toBeLessThan(0);
+          delayed++;
+        }
+      }
+    });
+    expect(delayed).toBeGreaterThan(0);
+  });
+
+  it('groups streaks into chutes and bands: none stands alone', () => {
+    const a = plantRock(m).flat();
+    expect(a.length).toBeGreaterThan(20);
+    for (const s of a) {
+      const near = a.filter((o) => Math.hypot(o.x - s.x, o.z - s.z) < 0.06).length;
+      expect(near).toBeGreaterThanOrEqual(3);
     }
   });
 });

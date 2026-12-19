@@ -10,7 +10,7 @@ export interface Tree {
   h: number;
   /** Tree height in CSS px, already scaled for depth. */
   size: number;
-  /** 0..1, picks the tone. */
+  /** 0..1, random; the rare low values become the dark accent trees. */
   tone: number;
 }
 
@@ -85,7 +85,8 @@ export function plantTrees(m: Mountain, x0 = 0, x1 = 1): Tree[][] {
       const dens = forestDensity(m, x, z, h, shape);
       if (roll > dens) continue;
       const shrink = 0.65 + 0.35 * smoothstep(0, 0.1, treeLineAt(m, x, z) - h);
-      const size = (3.4 + 3 * sizeJitter) * depthScale(z) * shrink;
+      // About ±20% around the mean.
+      const size = 4.9 * (0.8 + 0.4 * sizeJitter) * depthScale(z) * shrink;
       const row = Math.min(rows - 2, Math.floor(z * (rows - 1)));
       buckets[row]!.push({ x, z, h, size, tone });
     }

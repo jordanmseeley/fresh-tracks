@@ -13,16 +13,20 @@ export const palette = {
 
   // Each surface has a lit and a shadow colour; slope against the light blends them.
   snow: { lit: [252, 254, 255] as RGB, shadow: [118, 168, 222] as RGB },
-  rock: { lit: [86, 104, 140] as RGB, shadow: [34, 50, 92] as RGB },
+  rock: { lit: [70, 88, 128] as RGB, shadow: [22, 34, 72] as RGB },
   forest: { lit: [84, 138, 98] as RGB, shadow: [30, 72, 92] as RGB },
   meadow: { lit: [196, 224, 200] as RGB, shadow: [110, 160, 150] as RGB },
   /** Along a lit ridge crest. */
   crest: [255, 255, 255] as RGB,
 
   tree: {
-    light: [72, 156, 112] as RGB,
-    mid: [44, 112, 92] as RGB,
-    dark: [20, 70, 84] as RGB,
+    /** Four looks, chosen by the light at a tree's base: yellow-green in sun to deep blue-green. */
+    variants: [
+      { light: [160, 190, 84] as RGB, mid: [104, 156, 74] as RGB, dark: [58, 110, 72] as RGB },
+      { light: [92, 158, 102] as RGB, mid: [50, 120, 90] as RGB, dark: [30, 86, 84] as RGB },
+      { light: [50, 114, 110] as RGB, mid: [30, 84, 98] as RGB, dark: [20, 58, 84] as RGB },
+      { light: [32, 90, 86] as RGB, mid: [20, 62, 74] as RGB, dark: [12, 40, 60] as RGB },
+    ],
     /** The small blue cast shadow a tree throws on snow. */
     cast: [92, 132, 196] as RGB,
   },
