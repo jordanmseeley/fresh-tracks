@@ -4,8 +4,8 @@ import { fogAmount, mix, palette, smoothstep, type RGB } from './palette';
 import { SLOPE_K, plantTrees, type Tree } from './trees';
 import { plantRock, type Streak } from './rock';
 
-/** Light from the upper left, low, and a little toward the viewer: ridges throw long shadows. */
-const LIGHT = norm([-0.72, 0.5, -0.4]);
+/** Light from the upper left, raised enough to leave snow visible in the bowls. */
+const LIGHT = norm([-0.72, 0.74, -0.48]);
 const FLAT_LIT = LIGHT[1];
 
 function norm(v: [number, number, number]): [number, number, number] {
@@ -21,7 +21,7 @@ const A_FOG = 2; // 0..1: haze over distant ground
 const A_SHADOW = 3; // cast shadow: how far terrain up-light rises above the light ray (>0 = shadow)
 
 /** Width of the cast-shadow edge in `A_SHADOW` units; about a pixel or two on screen. */
-const SHADOW_EDGE = 0.0035;
+const SHADOW_EDGE = 0.0018;
 
 /**
  * How far the terrain toward the light stands above the ray from (x, z) at height h
@@ -120,12 +120,12 @@ function sampleAttr(attr: Float32Array, m: Mountain, x: number, z: number, which
 
 /** 0 (shade) to 1 (full sun): the one light value that terrain, trees and crests share. */
 function litAmount(light: number, shadow: number): number {
-  let t = 0.5 + (light - FLAT_LIT) * 3.4;
+  let t = 0.59 + (light - FLAT_LIT) * 2.1;
   t = t < 0 ? 0 : t > 1 ? 1 : t;
   const form = t * t * (3 - 2 * t);
   const s = shadow / SHADOW_EDGE;
   const cast = s <= -1 ? 0 : s >= 1 ? 1 : 0.5 + 0.5 * s;
-  return form * (1 - cast);
+  return (0.22 + 0.78 * form) * (1 - cast);
 }
 
 const c3 = (c: RGB) => [c[0], c[1], c[2]] as const;
@@ -165,7 +165,7 @@ export function renderTerrainLayer(m: Mountain, cam: Camera, k: number): HTMLCan
 
   const tri = (a: number, b: number, c: number) => rasterTriangle(buf, W, H, sx, sy, attr, a, b, c);
   const trees = plantTrees(m, cam.x0, cam.x1);
-  const rock = plantRock(m, cam.x0, cam.x1);
+  const rock = plantRock(m, cam);
   const atlas = new TreeAtlas(k);
   const crests = bucketCrests(m, cam, cam.x0, cam.x1);
   // Back to front: each row of ground, then the rock and trees standing on it.
@@ -385,7 +385,7 @@ function bucketCrests(m: Mountain, _cam: Camera, x0: number, x1: number): CrestS
       const a = line[n]!;
       const b = line[n + 1]!;
       if (a.x < x0 - 0.02 || a.x > x1 + 0.02) continue;
-      buckets[Math.min(rows - 2, Math.floor(a.z * (rows - 1)))]!.push({ a, b });
+      buckets[Math.min(rows - 2, Math.floor(Math.min(a.z, b.z) * (rows - 1)))]!.push({ a, b });
     }
   }
   return buckets;
@@ -393,7 +393,7 @@ function bucketCrests(m: Mountain, _cam: Camera, x0: number, x1: number): CrestS
 
 /**
  * A thin bright rim along a sunlit crest, on its lit (left) side, like a cornice catching
- * the sun. Skipped where the crest is in cast shadow, so the line stays honest.
+ * the sun. In shade the rim catches softer, reflected light.
  */
 function drawCrest(
   buf: Uint32Array,
@@ -406,25 +406,33 @@ function drawCrest(
   m: Mountain,
 ): void {
   const lit = litAmount(sampleAttr(attr, m, c.a.x, c.a.z, A_LIGHT), sampleAttr(attr, m, c.a.x, c.a.z, A_SHADOW));
-  if (lit < 0.15) return;
+
   const p = project(c.a.x, c.a.z, c.a.h, cam);
   const q = project(c.b.x, c.b.z, c.b.h, cam);
   const n = Math.max(1, Math.ceil(Math.hypot(q.px - p.px, q.py - p.py) * k));
   const fogK = fogAmount(c.a.z);
-  const alpha = 0.85 * lit * (1 - fogK);
+  const alpha = (0.48 + 0.5 * lit) * (1 - fogK);
   for (let s = 0; s <= n; s++) {
-    // One pixel toward the light, so the rim sits on the lit face, not on the shadow edge.
-    const x = Math.round((p.px + ((q.px - p.px) * s) / n) * k) - 1;
-    const y = Math.round((p.py + ((q.py - p.py) * s) / n) * k);
-    if (x < 0 || x >= W || y < 0 || y >= H) continue;
-    const old = buf[y * W + x]!;
-    if (old >>> 24 === 0) continue;
-    const or = old & 255, og = (old >>> 8) & 255, ob = (old >>> 16) & 255;
-    buf[y * W + x] =
-      (old & 0xff000000) |
-      (((ob + (255 - ob) * alpha) | 0) << 16) |
-      (((og + (255 - og) * alpha) | 0) << 8) |
-      ((or + (255 - or) * alpha) | 0);
+    const cx = Math.round((p.px + ((q.px - p.px) * s) / n) * k);
+    const cy = Math.round((p.py + ((q.py - p.py) * s) / n) * k);
+    // The cool lip on the right keeps the rim legible against white snow.
+    const radius = Math.max(1, Math.round(k));
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        const old = buf[y * W + x]!;
+        if (old >>> 24 === 0) continue;
+        const bright = dx + dy <= 0;
+        const colour = bright ? palette.crest : palette.snow.shadow;
+        const weight = bright ? alpha : 0.55 * (1 - fogK);
+        const r = old & 255, g = (old >>> 8) & 255, b = (old >>> 16) & 255;
+        buf[y * W + x] = (old & 0xff000000) |
+          ((b + (colour[2] - b) * weight) << 16) |
+          ((g + (colour[1] - g) * weight) << 8) |
+          ((r + (colour[0] - r) * weight) | 0);
+      }
+    }
   }
 }
 
@@ -449,7 +457,7 @@ function drawStreak(buf: Uint32Array, W: number, H: number, s: Streak, cam: Came
   for (let n = 0; n < steps; n++) {
     const f = n / steps;
     // Half-width in layer px: full at the head, a point at the foot.
-    const rad = Math.max(0.5, 0.5 * s.width * k * (1 - f) ** 0.7);
+    const rad = Math.max(0.5, 0.5 * s.width * k * (1 - f) ** 1.1);
     const cx = a.px * k + vx * n;
     const cy = a.py * k + vy * n;
     const alpha = (0.95 - 0.25 * f) * (1 - fogK);

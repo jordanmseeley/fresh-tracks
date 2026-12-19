@@ -1,3 +1,4 @@
+import { project, type Camera } from './projection';
 import { heightAt, type Mountain } from '../model/mountain';
 import { createRng } from '../model/rng';
 import { shapeAt } from './trees';
@@ -23,7 +24,7 @@ export interface Streak {
 const STEEP_FROM = 1.1;
 const CANDIDATES = 5000;
 /** How many chutes and cliff bands a mountain gets, at most. */
-const SITES = 26;
+const SITES = 17;
 /** Sites are at least this far apart on the ground. */
 const SITE_GAP = 0.07;
 
@@ -41,7 +42,8 @@ interface Site {
  * scratches anywhere else. Sites are chosen over the whole world, so a narrow crop only
  * hides some of them. Bucketed by terrain row like the trees, so front ridges hide them.
  */
-export function plantRock(m: Mountain, x0 = 0, x1 = 1): Streak[][] {
+export function plantRock(m: Mountain, cam?: Camera): Streak[][] {
+  const { x0 = 0, x1 = 1 } = cam ?? {};
   const rng = createRng(`${m.seed}:rock`);
   const rows = m.terrain.rows;
   const buckets: Streak[][] = Array.from({ length: rows - 1 }, () => []);
@@ -92,7 +94,17 @@ export function plantRock(m: Mountain, x0 = 0, x1 = 1): Streak[][] {
       const gz = (heightAt(m, x, z + e) - heightAt(m, x, z - e)) / (2 * e);
       const g = Math.hypot(gx, gz);
       if (g < 1e-6) continue;
-      const row = Math.min(rows - 2, Math.floor(z * (rows - 1)));
+      // Paint after the ground under the tip, or the next terrain rows
+      // erase the taper. More distant tips need only wait for the head.
+      const len = (site.band ? 23 : 34) + 18 * lenJitter;
+      let front = z;
+      if (cam && gz > 0) {
+        const head = project(x, z, h, cam);
+        const down = project(x - gx / g, z - gz / g, h - g, cam);
+        const scale = Math.hypot(down.px - head.px, down.py - head.py);
+        front = Math.max(0, z - (gz / g) * len / scale);
+      }
+      const row = Math.min(rows - 2, Math.floor(front * (rows - 1)));
       buckets[row]!.push({
         x,
         z,
@@ -100,7 +112,7 @@ export function plantRock(m: Mountain, x0 = 0, x1 = 1): Streak[][] {
         dx: -gx / g,
         dz: -gz / g,
         fall: -g,
-        len: (site.band ? 26 : 40) + 22 * lenJitter,
+        len,
         width: 3.4 + 2 * tone,
         tone,
       });
