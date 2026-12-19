@@ -11,16 +11,19 @@ export const prompts = [
   ['A number', 'Pick a whole number', '42', '7', '99', '13'],
 ] as const;
 
-// Small English prototype blocklist. Check normalized copies only.
+// Fold common substitutions on the comparison copy only.
+const substitutions: Record<string, string> = {
+  '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '@': 'a', '$': 's',
+};
 const blocked =
-  /\b(?:n[i1]gg(?:er|a)s?|f[a4]gg?[o0]ts?|k[i1]kes?|ch[i1]nks?|sp[i1]cs?|trann(?:y|ies)|retards?)\b|(?:whitepower|heilhitler|killall(?:jews|blacks|gays|muslims))/i;
+  /\b(?:nigg(?:er|a)s?|fagg?ots?|kikes?|chinks?|spics?|trann(?:y|ies)|retards?)\b|(?:whitepower|heilhitler|killall(?:jews|blacks|gays|muslims))/i;
 export function cleanWord(raw: string) {
   const word = raw.trim().replace(/\s+/g, ' ');
   const normalized = word
     .normalize('NFKD')
     .replace(/[\p{M}\p{Cf}]/gu, '')
-    .replace(/[@]/g, 'a');
-  if (blocked.test(normalized) || blocked.test(normalized.replace(/[^a-z0-9]/gi, ''))) return 'Snowball';
+    .replace(/[013457@$]/g, (character) => substitutions[character]);
+  if (blocked.test(normalized) || blocked.test(normalized.replace(/[^a-z0-9]/gi, ''))) return 'Mumble';
   return word.slice(0, 1).toUpperCase() + word.slice(1);
 }
 

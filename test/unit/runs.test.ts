@@ -17,7 +17,7 @@ test('Twin Summits routes are reproducible, ordered and mostly downhill across 2
     const runs = generateRuns(m, seed);
     expect(new Set(runs.map((r) => r.id)).size).toBe(8);
     expect(new Set(runs.map((r) => r.name)).size).toBe(8);
-    if (seed === 'bluebird') expect(generateRuns(m, seed)).toEqual(runs);
+    expect(generateRuns(m, seed)).toEqual(runs);
     expect(runs.map((r) => r.difficulty)).toEqual(expect.arrayContaining(['green', 'blue', 'black']));
     for (const side of [-1, 1]) {
       const group = runs.filter((r) => r.side === side).sort((a, b) => a.lane - b.lane);
